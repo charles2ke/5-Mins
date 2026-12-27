@@ -733,6 +733,27 @@ test("still shows alerts when one source fails", async ({ page }) => {
   );
 });
 
+test("retries a recoverable alert feed failure", async ({ page }) => {
+  let attempts = 0;
+  await page.route("https://api.weather.gov/**", (route) => {
+    attempts += 1;
+    if (attempts === 1) {
+      route.fulfill({ status: 503, body: "temporarily unavailable" });
+    } else {
+      route.fulfill({ json: { features: [] } });
+    }
+  });
+  await seed(page, [miami]);
+  await page.goto("/");
+
+  await expect
+    .poll(() => attempts)
+    .toBe(2);
+  await expect(locationCards(page).locator("[data-alert-status]")).not.toContainText(
+    "US National Weather Service:",
+  );
+});
+
 test("refreshes every alert on demand", async ({ page }) => {
   await seed(page, [miami]);
   await page.goto("/");

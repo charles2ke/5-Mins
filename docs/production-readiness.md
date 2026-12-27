@@ -17,4 +17,4 @@ from source files.
 | Environments | N/A | There are no environment variables or server environments. The same static files are served locally and deployed to GitHub Pages. |
 | Documentation | Done | The README, contributing guide, this checklist, security policy and license cover setup, architecture, deployment and project policy. |
 | Releases | Done for this project | Use semantic version tags and maintain the changelog. Reproducible build artifacts are N/A because there is no build step; GitHub Pages publishes the source files. |
-| Performance and reliability | Server operations N/A | There is no server to load-test or gracefully shut down. Independent public-feed failures are surfaced in the UI; availability depends on those external services and GitHub Pages. |
+| Performance and reliability | Done for applicable controls | There is no server to load-test or gracefully shut down. Public-feed requests have a 5-second timeout and one retry after a network error or HTTP 408, 429 or 5xx response; other failures are reported immediately. Availability depends on those external services and GitHub Pages. |
