@@ -740,12 +740,15 @@ test("retries a recoverable alert feed failure", async ({ page }) => {
     if (attempts === 1) {
       route.fulfill({ status: 503, body: "temporarily unavailable" });
     } else {
-      route.fulfill({ json: { features: [] } });
+      route.fulfill({ json: buildFeeds().weatherAlerts });
     }
   });
   await seed(page, [miami]);
   await page.goto("/");
 
+  await expect(locationCards(page).locator("[data-alert]").first()).toContainText(
+    "Hurricane Warning",
+  );
   await expect
     .poll(() => attempts)
     .toBe(2);
