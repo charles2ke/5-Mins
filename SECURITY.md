@@ -1,21 +1,20 @@
-# Security Policy
+# Security policy
 
 ## Supported Versions
 
-Use this section to tell people about which versions of your project are
-currently being supported with security updates.
+5-Mins is a static website with no server-side releases. The version currently
+deployed from `main` is supported; older deployed copies do not receive
+security updates.
 
-| Version | Supported          |
-| ------- | ------------------ |
-| 5.1.x   | :white_check_mark: |
-| 5.0.x   | :x:                |
-| 4.0.x   | :white_check_mark: |
-| < 4.0   | :x:                |
+| Version | Supported |
+| --- | --- |
+| Latest deployment from `main` | Yes |
+| Earlier deployments | No |
 
 ## Reporting a Vulnerability
 
-Use this section to tell people how to report a vulnerability.
-
-Tell them where to go, how often they can expect to get an update on a
-reported vulnerability, what to expect if the vulnerability is accepted or
-declined, etc.
+Use **Security → Report a vulnerability** to report privately when that option
+is available. Otherwise, open an issue asking a maintainer for a private
+reporting channel; do not include vulnerability details in a public issue. We
+aim to acknowledge reports within five business days and will share whether the
+issue is accepted and how it will be addressed.

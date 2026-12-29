@@ -30,8 +30,6 @@ const EARTHQUAKE_RADIUS_KM = 300;
  * with a single centre point, so the radius is wider than for earthquakes.
  */
 const GLOBAL_EVENT_RADIUS_KM = 1000;
-/** A feed that has not answered by then is reported as unavailable. */
-const FEED_TIMEOUT_MS = 30_000;
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 /**
@@ -146,14 +144,49 @@ function httpUrl(value, fallback) {
 }
 
 async function fetchJson(url, fetchImpl) {
-  const response = await fetchImpl(url, {
-    headers: { Accept: "application/geo+json, application/json" },
-    signal: globalThis.AbortSignal?.timeout?.(FEED_TIMEOUT_MS),
-  });
-  if (!response.ok) {
-    throw new Error(`Request failed with status ${response.status}`);
+  const timeoutMs = 5000;
+  const retries = 1;
+  let attempt = 0;
+
+  while (true) {
+    const controller =
+      typeof AbortController === "function" ? new AbortController() : null;
+    const timer =
+      controller == null
+        ? null
+        : setTimeout(() => controller.abort(), timeoutMs);
+
+    try {
+      const response = await fetchImpl(url, {
+        headers: { Accept: "application/geo+json, application/json" },
+        signal: controller?.signal,
+      });
+      if (!response.ok) {
+        const error = new Error(`Request failed with status ${response.status}`);
+        error.status = response.status;
+        throw error;
+      }
+      return await response.json();
+    } catch (error) {
+      const timedOut = controller?.signal.aborted === true;
+      if (timedOut) {
+        error = new Error(`Request timed out after ${timeoutMs / 1000} seconds`);
+      }
+      const retryable =
+        timedOut ||
+        error.name === "TypeError" ||
+        error.status === 408 ||
+        error.status === 429 ||
+        (error.status >= 500 && error.status <= 599);
+      if (attempt >= retries || !retryable) {
+        throw error;
+      }
+      attempt += 1;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    } finally {
+      if (timer != null) clearTimeout(timer);
+    }
   }
-  return response.json();
 }
 
 /**

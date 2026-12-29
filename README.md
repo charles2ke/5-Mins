@@ -18,9 +18,12 @@ Provide users an alert before a catastrophe or disaster. The crucial minutes to 
 - [City search](#city-search)
 - [Running locally](#running-locally)
 - [Tests](#tests)
+- [Production readiness](#production-readiness)
 - [Install it on your device](#install-it-on-your-device)
 - [Third-party code](#third-party-code)
 - [Deployment](#deployment)
+- [Contributing](#contributing)
+- [Security](#security)
 - [Disclaimer](#disclaimer)
 
 ## How it works
@@ -357,13 +360,20 @@ End-to-end tests use [Playwright](https://playwright.dev/) with the alert feeds
 stubbed out, so they run offline:
 
 ```bash
-npm install
+npm ci
 npx playwright install --with-deps chromium
 npm test
 ```
 
 The `Tests` workflow runs them on every push and pull request and uploads the
 Playwright HTML report (including screenshots) as a build artifact.
+
+## Production readiness
+
+5-Mins is a static, browser-only PWA with no server, accounts, API keys, or
+environment variables. The
+[production-readiness checklist](docs/production-readiness.md) records which
+enterprise controls apply and why server-oriented controls are not applicable.
 
 ## Install it on your device
 
@@ -382,6 +392,16 @@ licence), included unmodified in `assets/js/vendor/`.
 The `Deploy to GitHub Pages` workflow publishes the site to GitHub Pages on
 every push to `main`. Enable it once in **Settings → Pages** by selecting
 **GitHub Actions** as the source.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for local setup, tests, and release
+guidance.
+
+## Security
+
+See [SECURITY.md](SECURITY.md) for supported versions and private vulnerability
+reporting.
 
 ## Disclaimer
 
