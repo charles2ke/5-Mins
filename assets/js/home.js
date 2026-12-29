@@ -245,27 +245,53 @@ function safeCount(location) {
   return location.people.filter((person) => person.safeAt).length;
 }
 
-function syncSafetyCheckIns(location, { alerts, errors }) {
+function syncSafetyCheckIns(location, { alerts, errors, alertIdsAtStart }) {
   const current = new Set(alerts.flatMap((alert) => alert.ids));
   if (current.size === 0 && errors.length > 0) return;
 
-  const known = new Set(location.alertIds);
-  // An updated or merged alert carries the ids it was known by before.
-  const triggered = activeAlerts(alerts).some((alert) =>
-    alert.ids.every((id) => !known.has(id)),
+  const snapshot = new Set(
+    Array.isArray(alertIdsAtStart) ? alertIdsAtStart : location.alertIds,
   );
-  if (triggered) {
-    for (const person of location.people) {
-      person.safeAt = null;
-    }
-  }
+  const freshLocation = loadLocations().find(({ id }) => id === location.id);
+  const known = new Set(
+    freshLocation ? freshLocation.alertIds : [...snapshot],
+  );
+  // An updated or merged alert carries the ids it was known by before.
+  const resetAlertGroups = activeAlerts(alerts)
+    .filter((alert) => alert.ids.every((id) => !known.has(id)))
+    .map((alert) => alert.ids);
+  const triggered = resetAlertGroups.length > 0;
 
   const next = errors.length > 0 ? new Set([...known, ...current]) : current;
+  const reconciled = new Set(next);
+  for (const id of known) {
+    if (!snapshot.has(id)) reconciled.add(id);
+  }
   const sameAlerts =
-    next.size === known.size && [...next].every((id) => known.has(id));
+    reconciled.size === snapshot.size &&
+    [...reconciled].every((id) => snapshot.has(id));
   if (triggered || !sameAlerts) {
-    location.alertIds = [...next];
-    saveCheckIns(location, globalThis.localStorage, null, triggered, true);
+    location.alertIds = [...reconciled];
+    const resolved = saveCheckIns(
+      location,
+      globalThis.localStorage,
+      null,
+      triggered,
+      true,
+      [...snapshot],
+      resetAlertGroups,
+    );
+    if (resolved) {
+      location.alertIds = resolved.alertIds;
+      for (const person of location.people) {
+        const savedPerson = resolved.people.find(({ id }) => id === person.id);
+        if (savedPerson) person.safeAt = savedPerson.safeAt;
+      }
+    } else if (triggered) {
+      // Storage can reject the save. Keep the UI's reset behavior instead of
+      // leaving a stale safe state on screen.
+      for (const person of location.people) person.safeAt = null;
+    }
   }
 }
 
@@ -595,7 +621,10 @@ function scheduleExpiry() {
   const next = Math.min(
     ...locations
       .flatMap((location) => resultFor(location).alerts)
-      .map((alert) => nextAlertTransition(alert, now))
+      .flatMap((alert) => [
+        nextAlertTransition(alert, now),
+        Date.parse(alert.messageExpires),
+      ])
       .filter((time) => time > now),
   );
   if (!Number.isFinite(next)) return;
@@ -659,6 +688,10 @@ function fillAlertList(list, alerts, active) {
     item.querySelector("[data-alert-source]").textContent = alert.source;
     item.querySelector("[data-alert-event]").textContent = alert.event;
     item.querySelector("[data-alert-headline]").textContent = alert.headline;
+    const messageStale = item.querySelector("[data-message-stale]");
+    if (messageStale) {
+      messageStale.hidden = !(Date.parse(alert.messageExpires) <= Date.now());
+    }
 
     const meta = [
       alert.area && `Area: ${alert.area}`,
@@ -1164,6 +1197,7 @@ async function loadAlertsFor(location, generation, setup) {
   try {
     // A snapshot: another tab can change the location while the feeds answer.
     const { lat, lon, watch } = location;
+    const alertIdsAtStart = [...(location.alertIds ?? [])];
     const { alerts, errors, missing, failed } = await fetchAlerts({
       lat,
       lon,
@@ -1185,6 +1219,7 @@ async function loadAlertsFor(location, generation, setup) {
         location.watch,
       ).shown,
       errors,
+      alertIdsAtStart,
     });
     results.set(location.id, { status: "ready", alerts, errors, stale: false, asOf });
   } catch (error) {

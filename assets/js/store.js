@@ -206,15 +206,37 @@ export function saveCheckIns(
   changedPersonId = null,
   clearCheckIns = false,
   syncAlertIds = false,
+  previousAlertIds = null,
+  resetAlertGroups = null,
 ) {
   const stored = loadLocations(storage);
   const target = stored.find(({ id }) => id === location.id);
-  if (!target) return;
+  if (!target) return null;
+  const freshTargetIds = new Set(target.alertIds);
   if (syncAlertIds && Array.isArray(location.alertIds)) {
-    target.alertIds = location.alertIds.filter((id) => typeof id === "string");
+    const desiredIds = location.alertIds.filter((id) => typeof id === "string");
+    const baselineIds = Array.isArray(previousAlertIds)
+      ? previousAlertIds.filter((id) => typeof id === "string")
+      : desiredIds;
+    const baseline = new Set(baselineIds);
+    // IDs added by another tab after the refresh snapshot are concurrent
+    // additions. Everything removed from a complete feed result stays removed.
+    const concurrentIds = target.alertIds
+      .filter((id) => typeof id === "string" && !baseline.has(id));
+    target.alertIds = [...new Set([...desiredIds, ...concurrentIds])];
   }
 
-  if (clearCheckIns) {
+  let shouldClear = clearCheckIns;
+  if (clearCheckIns && Array.isArray(resetAlertGroups)) {
+    shouldClear = resetAlertGroups.some((ids) =>
+      !ids.some((id) => freshTargetIds.has(id)),
+    );
+  } else if (clearCheckIns && syncAlertIds) {
+    const desiredIds = new Set(location.alertIds);
+    shouldClear = [...desiredIds].some((id) => !freshTargetIds.has(id));
+  }
+
+  if (shouldClear) {
     for (const person of target.people) person.safeAt = null;
   }
 
@@ -222,7 +244,7 @@ export function saveCheckIns(
     const known = location.people.find(({ id }) => id === person.id);
     if (known && changedPersonId === person.id) person.safeAt = known.safeAt;
   }
-  saveLocations(stored, storage);
+  return saveLocations(stored, storage) ? target : null;
 }
 
 function setupOf(locations) {

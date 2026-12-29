@@ -386,6 +386,7 @@ function mapWeatherAlerts(payload) {
         expires: toIsoDate(
           cancelled ? props.sent : props.ends || props.expires,
         ),
+        messageExpires: toIsoDate(props.expires),
         ongoing: cancelled ? false : null,
         url: httpUrl(props.id, "https://www.weather.gov/"),
       },
@@ -607,13 +608,28 @@ function spaceWeatherSerial(message, label) {
 
 /** Leaves out messages that a later one cancelled, extended or superseded. */
 function currentSpaceWeather(entries) {
-  const replaced = new Set();
-  let watchesSince = Number.NEGATIVE_INFINITY;
-  for (const { message } of entries) {
-    replaced.add(spaceWeatherSerial(message, "Cancel Serial Number"));
-    replaced.add(spaceWeatherSerial(message, "Extension to Serial Number"));
-  }
   const issuedAt = (entry) => timeValue(toIsoDate(entry.issue_datetime));
+  let watchesSince = Number.NEGATIVE_INFINITY;
+  const newestBySerial = new Map();
+  const referencedAt = new Map();
+  for (const entry of entries) {
+    const serial = spaceWeatherSerial(entry.message, "Serial Number");
+    if (serial) {
+      const newest = newestBySerial.get(serial);
+      if (!newest || issuedAt(entry) >= issuedAt(newest)) {
+        newestBySerial.set(serial, entry);
+      }
+    }
+    for (const label of ["Cancel Serial Number", "Extension to Serial Number"]) {
+      const target = spaceWeatherSerial(entry.message, label);
+      if (target) {
+        referencedAt.set(
+          target,
+          Math.max(referencedAt.get(target) ?? Number.NEGATIVE_INFINITY, issuedAt(entry)),
+        );
+      }
+    }
+  }
   const isWatch = (entry) => spaceWeatherMessage(entry.message)?.kind === "watch";
   for (const entry of entries) {
     if (isWatch(entry) && /supersedes any\/all prior watches/i.test(entry.message)) {
@@ -622,7 +638,8 @@ function currentSpaceWeather(entries) {
   }
   return entries.filter((entry) => {
     const serial = spaceWeatherSerial(entry.message, "Serial Number");
-    if (serial && replaced.has(serial)) return false;
+    if (serial && newestBySerial.get(serial) !== entry) return false;
+    if (serial && referencedAt.get(serial) > issuedAt(entry)) return false;
     return !isWatch(entry) || issuedAt(entry) >= watchesSince;
   });
 }

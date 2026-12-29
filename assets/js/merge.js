@@ -25,8 +25,15 @@ const RULES = {
 function timeGap(a, b) {
   const [startA, startB] = [timeValue(a.effective), timeValue(b.effective)];
   if (a.hazard === "earthquake") return Math.abs(startA - startB);
-  const endA = Math.max(startA, timeValue(a.updated));
-  const endB = Math.max(startB, timeValue(b.updated));
+  const end = (alert, start) => {
+    const expires = timeValue(alert.expires);
+    return Math.max(
+      start,
+      Number.isFinite(expires) ? expires : timeValue(alert.updated),
+    );
+  };
+  const endA = end(a, startA);
+  const endB = end(b, startB);
   return Math.max(0, startB - endA, startA - endB);
 }
 

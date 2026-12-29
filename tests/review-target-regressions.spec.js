@@ -65,6 +65,141 @@ test("NWS cyclic references do not hide warnings", async ({ page }) => {
   expect(ids).toEqual([["urn:oid:cycle-a"], ["urn:oid:cycle-b"]]);
 });
 
+test("NOAA self-referencing corrected extensions remain visible", async ({
+  page,
+}) => {
+  await page.clock.setFixedTime("2026-05-11T06:00:00Z");
+  const entry = (issued, serial, text) => ({
+    product_id: `WARK05-${serial}`,
+    issue_datetime: issued,
+    message: `Space Weather Message Code: WARK05\r\nSerial Number: ${serial}\r\n\r\n${text}\r\n`,
+  });
+  await stub(page, {
+    space: [
+      entry(
+        "2026-05-11 05:00:00.000",
+        2280,
+        "EXTENDED WARNING: Geomagnetic K-index of 5 expected\r\nExtension to Serial Number: 2280\r\nNow Valid Until: 2026 May 11 2100 UTC",
+      ),
+      entry(
+        "2026-05-11 04:00:00.000",
+        2280,
+        "WARNING: Geomagnetic K-index of 5 expected\r\nValid To: 2026 May 11 1500 UTC",
+      ),
+    ],
+  });
+  await seed(page, [miami]);
+  await page.goto("/");
+
+  await expect(activeAlerts(page)).toHaveCount(1);
+  await expect(activeAlerts(page)).toContainText(
+    "Geomagnetic K-index of 5 expected",
+  );
+  await expect(activeAlerts(page)).toContainText("Space weather extended warning");
+});
+
+test("NOAA later separate extension supersedes a self-referencing correction", async ({
+  page,
+}) => {
+  await page.clock.setFixedTime("2026-05-11T06:00:00Z");
+  const entry = (issued, serial, text) => ({
+    product_id: `WARK05-${serial}`,
+    issue_datetime: issued,
+    message: `Space Weather Message Code: WARK05\r\nSerial Number: ${serial}\r\n\r\n${text}\r\n`,
+  });
+  await stub(page, {
+    space: [
+      entry(
+        "2026-05-11 06:00:00.000",
+        2281,
+        "EXTENDED WARNING: Newest separate extension\r\nExtension to Serial Number: 2280\r\nNow Valid Until: 2026 May 11 2200 UTC",
+      ),
+      entry(
+        "2026-05-11 05:00:00.000",
+        2280,
+        "EXTENDED WARNING: Geomagnetic K-index of 5 expected\r\nExtension to Serial Number: 2280\r\nNow Valid Until: 2026 May 11 2100 UTC",
+      ),
+      entry(
+        "2026-05-11 04:00:00.000",
+        2279,
+        "WARNING: Original unreferenced warning\r\nValid To: 2026 May 11 1500 UTC",
+      ),
+    ],
+  });
+  await seed(page, [miami]);
+  await page.goto("/");
+
+  await expect(activeAlerts(page)).toHaveCount(2);
+  await expect(
+    activeAlerts(page).filter({ hasText: "Newest separate extension" }),
+  ).toHaveCount(1);
+  await expect(
+    activeAlerts(page).filter({ hasText: "Original unreferenced warning" }),
+  ).toHaveCount(1);
+});
+
+test("NOAA newer reference without Serial Number suppresses the target", async ({
+  page,
+}) => {
+  await page.clock.setFixedTime("2026-05-11T06:00:00Z");
+  await stub(page, {
+    space: [
+      {
+        product_id: "WARK05-extension",
+        issue_datetime: "2026-05-11 05:00:00.000",
+        message:
+          "Space Weather Message Code: WARK05\r\n\r\nEXTENDED WARNING: Newer extension without issuer serial\r\nExtension to Serial Number: 2280\r\nNow Valid Until: 2026 May 11 2200 UTC\r\n",
+      },
+      {
+        product_id: "WARK05-2280",
+        issue_datetime: "2026-05-11 04:00:00.000",
+        message:
+          "Space Weather Message Code: WARK05\r\nSerial Number: 2280\r\n\r\nWARNING: Superseded original target\r\nValid To: 2026 May 11 1500 UTC\r\n",
+      },
+    ],
+  });
+  await seed(page, [miami]);
+  await page.goto("/");
+
+  await expect(activeAlerts(page)).toHaveCount(1);
+  await expect(activeAlerts(page)).toContainText(
+    "Newer extension without issuer serial",
+  );
+  await expect(activeAlerts(page)).not.toContainText("Superseded original target");
+});
+
+test("NOAA older reference does not suppress a newer target message", async ({
+  page,
+}) => {
+  await page.clock.setFixedTime("2026-05-11T06:00:00Z");
+  await stub(page, {
+    space: [
+      {
+        product_id: "WARK05-2280",
+        issue_datetime: "2026-05-11 05:00:00.000",
+        message:
+          "Space Weather Message Code: WARK05\r\nSerial Number: 2280\r\n\r\nWARNING: Newer target message\r\nValid To: 2026 May 11 2100 UTC\r\n",
+      },
+      {
+        product_id: "WARK05-2279",
+        issue_datetime: "2026-05-11 04:00:00.000",
+        message:
+          "Space Weather Message Code: WARK05\r\nSerial Number: 2279\r\n\r\nEXTENDED WARNING: Older reference\r\nExtension to Serial Number: 2280\r\nNow Valid Until: 2026 May 11 2000 UTC\r\n",
+      },
+    ],
+  });
+  await seed(page, [miami]);
+  await page.goto("/");
+
+  await expect(activeAlerts(page)).toHaveCount(2);
+  await expect(
+    activeAlerts(page).filter({ hasText: "Newer target message" }),
+  ).toHaveCount(1);
+  await expect(
+    activeAlerts(page).filter({ hasText: "Older reference" }),
+  ).toHaveCount(1);
+});
+
 test("an NWS update without an identifier retains its direct reference", async ({
   page,
 }) => {

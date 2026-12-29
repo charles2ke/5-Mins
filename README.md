@@ -279,7 +279,9 @@ network access.
 ## Active and past alerts
 
 - **An end time from the source decides.** Weather warnings that were updated or
-  cancelled are replaced by the newer message.
+  cancelled are replaced by the newer message. When an NWS message expires
+  before its event ends, its text is marked as potentially out of date; the
+  event remains active until its end time.
 - **Events the source still lists as open** (GDACS, NASA EONET) are active until
   it closes them. If GDACS says a merged event is over, it stays over unless
   another feed has seen it again since, within the last day.

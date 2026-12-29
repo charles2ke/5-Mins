@@ -83,6 +83,10 @@ test("preserves concurrent check-ins and explicit resets in storage", async ({
     null,
     null,
   ]);
+  expect(result.afterReset.alertIds.slice().sort()).toEqual([
+    "current",
+    "fresh-from-another-tab",
+  ]);
 });
 
 test("merges one earthquake from three feeds and credits each source", async ({
