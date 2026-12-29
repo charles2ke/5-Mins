@@ -233,9 +233,9 @@ or dark for good:
 
 ![The install page with an "Install this app on your device" panel and an Install app button](docs/images/install-panel.png)
 
-![The install page saying that this browser cannot check for alerts while 5-Mins is closed](docs/images/background-alerts-unsupported.png)
+![The install page explaining that background alerts are not supported in this browser](docs/images/background-alerts-unsupported.png)
 
-*Install — says plainly when a browser cannot warn you in the background.*
+*Install — explains when background alerts are unsupported and when to refresh Home.*
 
 ![The sources page listing the five free public alert feeds behind 5-Mins](docs/images/sources-page.png)
 
@@ -313,8 +313,8 @@ watch list rather than replacing it.
 | Platform | Background alerts |
 | --- | --- |
 | Chrome or Edge on Android, Windows, macOS and Linux | Yes, once installed. The browser decides when to check: often no more than once or twice a day. |
-| iPhone and iPad, any browser | No, only while 5-Mins is open. |
-| Safari on macOS, and Firefox | No, only while 5-Mins is open. |
+| iPhone and iPad, any browser | Unsupported; load Home or manually refresh it to discover new alerts. |
+| Safari on macOS, and Firefox | Unsupported; load Home or manually refresh it to discover new alerts. |
 
 **Do not rely on this as your only warning**: a notification can come hours
 late. Web Push would be faster and reach more platforms, but it needs a server

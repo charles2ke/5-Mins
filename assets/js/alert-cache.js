@@ -9,6 +9,8 @@ import { mergeAlerts, refreshMergedAlert } from "./merge.js";
 const STORAGE_KEY = "5-mins.alerts.v1";
 /** Older results say nothing about a week that has passed since. */
 const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const NOAA_SOURCE = "NOAA Space Weather Prediction Center";
+const timeValue = (value) => typeof value === "number" ? value : Date.parse(value);
 
 function readAll(storage) {
   try {
@@ -20,7 +22,8 @@ function readAll(storage) {
 }
 
 /**
- * `{ alerts, asOf, missing }` for a location, or null when nothing usable.
+ * `{ alerts, asOf, missing, feedCoverage }` for a location, or null when
+ * nothing usable. Feed times are epoch milliseconds or legacy ISO strings.
  * `missing` names the feeds the saved alerts say nothing about. Alerts that
  * were saved for other coordinates do not count.
  */
@@ -29,11 +32,11 @@ export function loadSavedAlerts(location, storage = globalThis.localStorage) {
   const entry = Object.hasOwn(saved, location.id)
     ? saved[location.id]
     : null;
-  const defaultAsOf = Number.isFinite(Date.parse(entry?.coverageAsOf))
+  const defaultAsOf = Number.isFinite(timeValue(entry?.coverageAsOf))
     ? entry.coverageAsOf
     : entry?.asOf;
   if (!Array.isArray(entry?.alerts) ||
-      !(Date.now() - Date.parse(defaultAsOf) <= MAX_AGE_MS)) return null;
+      !(Date.now() - timeValue(defaultAsOf) <= MAX_AGE_MS)) return null;
   if (entry.lat !== location.lat || entry.lon !== location.lon) return null;
   if (!Object.hasOwn(entry ?? {}, "radiusKm")) return null;
   if (entry.radiusKm !== (location.watch?.radiusKm ?? null)) {
@@ -42,15 +45,20 @@ export function loadSavedAlerts(location, storage = globalThis.localStorage) {
   const missing = new Set(Array.isArray(entry.missing) ? entry.missing : []);
   const expired = new Set();
   const retainedTimes = [defaultAsOf];
+  const feedCoverage = {};
   for (const [name, value] of Object.entries(entry.feedCoverage ?? {})) {
     if (missing.has(name)) continue;
-    const time = Number.isFinite(Date.parse(value)) ? value : entry.asOf;
-    if (Date.now() - Date.parse(time) > MAX_AGE_MS) {
+    const time = Number.isFinite(timeValue(value)) ? value : entry.asOf;
+    if (Date.now() - timeValue(time) > MAX_AGE_MS) {
       expired.add(name);
       missing.add(name);
     } else {
       retainedTimes.push(time);
+      feedCoverage[name] = time;
     }
+  }
+  if (!missing.has(NOAA_SOURCE) && !Object.hasOwn(feedCoverage, NOAA_SOURCE)) {
+    feedCoverage[NOAA_SOURCE] = defaultAsOf;
   }
   const alerts = expired.size === 0
     ? entry.alerts.map((alert) => refreshMergedAlert(alert))
@@ -66,32 +74,77 @@ export function loadSavedAlerts(location, storage = globalThis.localStorage) {
         sources.forEach((source) => missing.add(source));
         return [];
       })).sort((a, b) => severityRank(a.severity) - severityRank(b.severity));
+  for (const name of missing) delete feedCoverage[name];
+  const oldest = retainedTimes.reduce((a, b) => timeValue(a) <= timeValue(b) ? a : b);
   return {
     alerts,
-    asOf: retainedTimes.reduce((a, b) => Date.parse(a) <= Date.parse(b) ? a : b),
+    asOf: typeof oldest === "number" ? new Date(oldest).toISOString() : oldest,
     missing: [...missing],
+    feedCoverage,
   };
 }
 
 /**
- * Saves the alerts just loaded for `location` and forgets the ones of
- * locations that are not in `locations` any more.
+ * Saves the alerts just loaded for `location`, leaving other locations
+ * intact since another tab may have a newer location list.
  *
  * `missing` names the feeds that did not answer. What was saved from them
  * earlier is kept, so a warning is not lost because its feed failed once.
  * `asOf` is the oldest retained feed coverage, including empty responses.
  */
-export function saveAlerts(
+export async function saveAlerts(
   location,
-  { alerts, asOf, missing = [] },
+  { alerts, asOf, missing = [], feedCoverage = {} },
   locations,
   storage = globalThis.localStorage,
 ) {
+  // A readwrite IndexedDB transaction serializes localStorage updates across
+  // tabs even in browsers without Web Locks.
+  try {
+    const db = await new Promise((resolve, reject) => {
+      const request = indexedDB.open("5-mins-alert-cache-lock", 1);
+      request.onupgradeneeded = () => request.result.createObjectStore("locks");
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      await new Promise((resolve, reject) => {
+        const transaction = db.transaction("locks", "readwrite");
+        const request = transaction.objectStore("locks").get(STORAGE_KEY);
+        request.onsuccess = () => {
+          try {
+            saveLocked(location, { alerts, asOf, missing, feedCoverage }, storage);
+          } catch {
+            transaction.abort();
+          }
+        };
+        transaction.oncomplete = resolve;
+        transaction.onerror = () => reject(transaction.error);
+        transaction.onabort = () => reject(transaction.error);
+      });
+    } finally {
+      db.close();
+    }
+  } catch {
+    // Without the lock, retaining the old cache is safer than racing another tab.
+  }
+}
+
+function saveLocked(location, { alerts, asOf, missing, feedCoverage: incoming }, storage) {
   const previous = readAll(storage);
-  const kept = locations
-    .filter(({ id }) => Object.hasOwn(previous, id))
-    .map(({ id }) => [id, previous[id]]);
-  const earlier = missing.length > 0 ? loadSavedAlerts(location, storage) : null;
+  const kept = Object.entries(previous);
+  const earlier = loadSavedAlerts(location, storage);
+  const priorEntry = earlier ? previous[location.id] : null;
+  const priorDefault = Number.isFinite(timeValue(priorEntry?.coverageAsOf))
+    ? priorEntry.coverageAsOf
+    : earlier?.asOf;
+  const older = Object.entries(incoming)
+    .filter(([name, time]) =>
+      earlier && !earlier.missing.includes(name) &&
+      timeValue(time) <= timeValue(priorEntry?.feedCoverage?.[name] ?? priorDefault),
+    )
+    .map(([name]) => name);
+  missing = [...new Set([...missing, ...older])];
   const carried = (earlier?.alerts ?? []).flatMap((alert) =>
     Array.isArray(alert.components)
       ? alert.components.filter((component) => missing.includes(component.source))
@@ -120,7 +173,7 @@ export function saveAlerts(
   }
   const currentComponents = alerts.flatMap((alert) =>
     Array.isArray(alert.components) ? alert.components : [alert],
-  );
+  ).filter((component) => !older.includes(component.source));
   const missingFromCache = earlier
     ? missing.filter(
         (name) => earlier.missing.includes(name) || ambiguousMissing.has(name),
@@ -130,10 +183,6 @@ export function saveAlerts(
   // alerts. Only failed, previously covered feeds need individual exceptions.
   // Older entries have no exceptions, so their aggregate age is a conservative
   // starting point for every feed they covered.
-  const priorEntry = earlier ? previous[location.id] : null;
-  const priorDefault = Number.isFinite(Date.parse(priorEntry?.coverageAsOf))
-    ? priorEntry.coverageAsOf
-    : earlier?.asOf;
   const feedCoverage = Object.fromEntries(
     missing
       .filter((name) => earlier && !missingFromCache.includes(name))
@@ -143,18 +192,23 @@ export function saveAlerts(
           : priorDefault;
         return [
           name,
-          Number.isFinite(Date.parse(time)) ? time : earlier.asOf,
+          Number.isFinite(timeValue(time)) ? time : earlier.asOf,
         ];
       }),
   );
+  for (const [name, time] of Object.entries(incoming)) {
+    if (!missing.includes(name) && Number.isFinite(timeValue(time))) {
+      feedCoverage[name] = time;
+    }
+  }
   const oldest = [asOf, ...Object.values(feedCoverage)].reduce((a, b) =>
-    Date.parse(a) <= Date.parse(b) ? a : b,
+    timeValue(a) <= timeValue(b) ? a : b,
   );
   const entry = {
     alerts: [
       ...mergeAlerts([...currentComponents, ...carried, ...legacyCarried]),
     ].sort((a, b) => severityRank(a.severity) - severityRank(b.severity)),
-    asOf: oldest,
+    asOf: typeof oldest === "number" ? new Date(oldest).toISOString() : oldest,
     coverageAsOf: asOf,
     feedCoverage,
     missing: missingFromCache,

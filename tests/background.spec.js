@@ -185,7 +185,7 @@ test("isolates notification failures and saves each successful alert immediately
   });
 });
 
-test("says so when the browser cannot check in the background", async ({
+test("says so when the browser does not support background alerts", async ({
   page,
 }, testInfo) => {
   await page.addInitScript(() => delete globalThis.PeriodicSyncManager);
@@ -193,16 +193,22 @@ test("says so when the browser cannot check in the background", async ({
   await page.goto("/install.html");
 
   await expect(page.locator("#background-status")).toContainText(
-    "This browser cannot check for alerts while 5-Mins is closed.",
+    "Background alerts are not supported in this browser.",
+  );
+  await expect(page.locator("#background-status")).toContainText(
+    "Load Home or manually refresh it",
   );
   await expect(page.locator("#background-toggle")).toBeHidden();
   await expect(page.locator("#background-panel")).toContainText(
-    "iPhone and iPad, any browser — cannot.",
+    "iPhone and iPad, any browser — background alerts are unsupported.",
   );
   await attach(page, testInfo, "background-alerts-unsupported");
 
   await page.goto("/");
-  await expect(page.locator("#background-status")).toContainText("cannot check");
+  await expect(page.locator("#background-status")).toContainText("not supported");
+  await expect(page.locator("#background-status")).toContainText(
+    "Load Home or manually refresh it",
+  );
 });
 
 test("turns background alerts on and off", async ({ page, context, baseURL }) => {
@@ -222,7 +228,9 @@ test("turns background alerts on and off", async ({ page, context, baseURL }) =>
   await page.goto("/install.html");
 
   const toggle = page.getByRole("switch", { name: "Background alerts" });
-  await expect(page.locator("#background-status")).toContainText("Off.");
+  await expect(page.locator("#background-status")).toContainText(
+    "Off. Load Home or manually refresh it to discover new alerts.",
+  );
   await toggle.click();
   await expect(toggle).toHaveAttribute("aria-checked", "true");
   await expect(page.locator("#background-status")).toContainText("hours late");

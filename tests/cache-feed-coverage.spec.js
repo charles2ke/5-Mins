@@ -14,14 +14,14 @@ test("alternating failures age only the coverage still retained", async ({ page 
     });
     const a = "Feed A";
     const b = "Feed B";
-    saveAlerts(location, {
+    await saveAlerts(location, {
       alerts: [report(a, "old-a"), report(b, "old-b")], asOf: time(-6),
     }, [location]);
-    saveAlerts(location, {
+    await saveAlerts(location, {
       alerts: [report(a, "new-a")], asOf: time(-5), missing: [b],
     }, [location]);
     const first = loadSavedAlerts(location);
-    saveAlerts(location, {
+    await saveAlerts(location, {
       alerts: [report(b, "new-b")], asOf: time(0), missing: [a],
     }, [location]);
     return {
@@ -58,13 +58,13 @@ test("empty responses and multiple failures keep their own coverage ages", async
     const save = (days, missing) => saveAlerts(location, {
       alerts: [], asOf: time(days), missing,
     }, [location]);
-    save(-4, []);
-    save(-3, ["A"]);
-    save(-2, ["A", "B"]);
+    await save(-4, []);
+    await save(-3, ["A"]);
+    await save(-2, ["A", "B"]);
     const both = loadSavedAlerts(location);
-    save(-1, ["B"]);
+    await save(-1, ["B"]);
     const switched = loadSavedAlerts(location);
-    save(0, []);
+    await save(0, []);
     return { both, switched, recovered: loadSavedAlerts(location),
       oldest: time(-4), bAge: time(-3), latest: time(0) };
   });
@@ -88,11 +88,11 @@ test("migrates aggregate ages conservatively without inventing missing coverage"
         lat: 25, lon: -80, radiusKm: null,
       },
     }));
-    saveAlerts(location, { alerts: [], asOf: time(-3), missing: ["A", "B"] }, [location]);
+    await saveAlerts(location, { alerts: [], asOf: time(-3), missing: ["A", "B"] }, [location]);
     const migrated = loadSavedAlerts(location);
-    saveAlerts(location, { alerts: [], asOf: time(-2), missing: ["B"] }, [location]);
+    await saveAlerts(location, { alerts: [], asOf: time(-2), missing: ["B"] }, [location]);
     const refreshed = loadSavedAlerts(location);
-    saveAlerts(location, { alerts: [], asOf: time(-1), missing: ["A"] }, [location]);
+    await saveAlerts(location, { alerts: [], asOf: time(-1), missing: ["A"] }, [location]);
     return { migrated, refreshed, switched: loadSavedAlerts(location),
       old: time(-4), newer: time(-2) };
   });
@@ -118,22 +118,22 @@ test("expires only old feed coverage at the seven-day boundary", async ({ page }
       hazard: "storm", effective: new Date().toISOString(),
       position: { lat: 25, lon: -80 },
     });
-    saveAlerts(location, {
+    await saveAlerts(location, {
       alerts: mergeAlerts([report("A"), report("B")]), asOf: new Date().toISOString(),
     }, [location]);
     const empty = { ...location, id: "empty-expiry" };
-    saveAlerts(empty, { alerts: [], asOf: new Date().toISOString() }, [location, empty]);
+    await saveAlerts(empty, { alerts: [], asOf: new Date().toISOString() }, [location, empty]);
   });
   await page.clock.setFixedTime(start + 6 * day);
   await page.evaluate(async () => {
     const { saveAlerts } = await import("/assets/js/alert-cache.js");
     const location = { id: "expiry", lat: 25, lon: -80 };
-    saveAlerts(location, {
+    await saveAlerts(location, {
       alerts: [{ source: "B", id: "new-b", headline: "new-b", severity: "Severe" }],
       asOf: new Date().toISOString(), missing: ["A"],
     }, [location, { ...location, id: "empty-expiry" }]);
     const empty = { ...location, id: "empty-expiry" };
-    saveAlerts(empty, {
+    await saveAlerts(empty, {
       alerts: [], asOf: new Date().toISOString(), missing: ["A"],
     }, [location, empty]);
   });
@@ -156,11 +156,12 @@ test("expires only old feed coverage at the seven-day boundary", async ({ page }
   });
   expect(emptyExpired).toEqual({
     alerts: [], asOf: new Date(start + 6 * day).toISOString(), missing: ["A"],
+    feedCoverage: { "NOAA Space Weather Prediction Center": new Date(start + 6 * day).toISOString() },
   });
   await page.evaluate(async () => {
     const { saveAlerts } = await import("/assets/js/alert-cache.js");
     const location = { id: "expiry", lat: 25, lon: -80 };
-    saveAlerts(location, {
+    await saveAlerts(location, {
       alerts: [{ source: "B", id: "latest-b", headline: "latest-b", severity: "Severe" }],
       asOf: new Date().toISOString(), missing: ["A"],
     }, [location]);
@@ -171,4 +172,42 @@ test("expires only old feed coverage at the seven-day boundary", async ({ page }
   expect(savedAgain.asOf).toBe(new Date(start + 7 * day + 1).toISOString());
   await page.clock.setFixedTime(start + 14 * day + 2);
   expect(await load()).toBeNull();
+});
+
+test("cross-tab saves retain newer per-feed snapshots and other locations", async ({ page, context }) => {
+  const other = await context.newPage();
+  await Promise.all([page.goto("/setup.html"), other.goto("/setup.html")]);
+  const base = Date.now() - 10_000;
+  const location = { id: "shared", lat: 25, lon: -80 };
+  const extra = { id: "other", lat: 30, lon: -90 };
+  const noaa = "NOAA Space Weather Prediction Center";
+  const report = (source, headline) => ({
+    id: headline, source, headline, severity: "Severe", hazard: "storm",
+  });
+  const save = (tab, loc, value, locations) => tab.evaluate(async ({ loc, value, locations }) => {
+    const { saveAlerts } = await import("/assets/js/alert-cache.js");
+    await saveAlerts(loc, value, locations);
+  }, { loc, value, locations });
+  await save(other, extra, { alerts: [], asOf: new Date(base).toISOString() }, [extra]);
+  await save(other, location, {
+    alerts: [report("A", "cancelled-a")],
+    asOf: new Date(base + 1000).toISOString(),
+    feedCoverage: { A: base + 500.8, [noaa]: base + 500.8 },
+  }, [location, extra]);
+  await save(page, location, {
+    alerts: [report("A", "older-a"), report(noaa, "older-noaa"), report("B", "new-b")],
+    asOf: new Date(base + 2000).toISOString(),
+    feedCoverage: { A: base + 500.2, [noaa]: base + 500.2, B: base + 1500 },
+  }, [location]);
+  const result = await page.evaluate(async ({ location, extra }) => {
+    const { loadSavedAlerts } = await import("/assets/js/alert-cache.js");
+    return { shared: loadSavedAlerts(location), extra: loadSavedAlerts(extra) };
+  }, { location, extra });
+  expect(result.shared.alerts.map(({ headline }) => headline).sort()).toEqual([
+    "cancelled-a", "new-b",
+  ]);
+  expect(result.shared.feedCoverage[noaa]).toBe(base + 500.8);
+  expect(result.shared.feedCoverage.B).toBe(base + 1500);
+  expect(result.extra).not.toBeNull();
+  await other.close();
 });

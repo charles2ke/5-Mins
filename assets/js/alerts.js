@@ -749,6 +749,9 @@ export async function fetchAlerts(
         return {
           alerts,
           error: null,
+          coverageAsOf: globalThis.performance
+            ? performance.timeOrigin + performance.now()
+            : Date.now(),
           noaaCompletionOrder,
         };
       } catch (error) {
@@ -791,12 +794,20 @@ export async function fetchAlerts(
   const noaaCompletionOrder =
     results.find((result) => result.noaaCompletionOrder !== null)
       ?.noaaCompletionOrder ?? null;
+  const feedCoverage = Object.fromEntries(
+    sources.flatMap((source, index) =>
+      results[index].error === null
+        ? [[source.name, results[index].coverageAsOf]]
+        : [],
+    ),
+  );
   return {
     alerts,
     errors,
     missing,
     failed: missing.length === sources.length,
     noaaCompletionOrder,
+    feedCoverage,
   };
 }
 

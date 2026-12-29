@@ -12,7 +12,7 @@ const MIN_INTERVAL_MS = 60 * 60 * 1000;
 
 const MESSAGES = {
   unsupported:
-    "This browser cannot check for alerts while 5-Mins is closed. You are only warned while the page is open.",
+    "Background alerts are not supported in this browser. Load Home or manually refresh it to discover new alerts.",
   blocked:
     "Notifications are blocked for 5-Mins, so nothing warns you while it is closed. Allow them in the browser or system settings, then come back here.",
   "needs-install":
@@ -21,7 +21,7 @@ const MESSAGES = {
     "Could not update the watch list for background alerts. Existing background-alert settings are unchanged and may still use an older saved list. Check site storage and try again.",
   "storage-error-on":
     "Could not update the watch list for background alerts. Background alerts remain on and may use an older saved list. Check site storage and try again.",
-  off: "Off. You are only warned while the page is open.",
+  off: "Off. Load Home or manually refresh it to discover new alerts.",
   on: "On. The browser checks from time to time, sometimes only once or twice a day, so an alert can arrive hours late or not at all.",
 };
 

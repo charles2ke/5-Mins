@@ -221,24 +221,52 @@ function worldwideAlerts(shown) {
         (b.result.noaaCompletionOrder ?? 0),
     )
     .at(-1);
-  const freshNoaaLocationId = freshNoaaSnapshot?.location.id;
+  const savedNoaaSnapshot = freshNoaaSnapshot ? null : locations
+    .map((location) => ({
+      location,
+      result: resultFor(location).status === "ready"
+        ? savedResult(location, [])
+        : null,
+    }))
+    .filter(({ result }) =>
+      result && !result.missing?.includes(NOAA_SOURCE) &&
+      result.feedCoverage?.[NOAA_SOURCE] != null,
+    )
+    .sort((a, b) => {
+      const time = (value) => typeof value === "number" ? value : Date.parse(value);
+      return time(a.result.feedCoverage[NOAA_SOURCE]) -
+        time(b.result.feedCoverage[NOAA_SOURCE]);
+    })
+    .at(-1);
+  const noaaSnapshot = freshNoaaSnapshot ?? savedNoaaSnapshot;
+  const noaaLocationId = noaaSnapshot?.location.id;
   const shownIds = new Set(shown.map(({ id }) => id));
   const candidates = new Map(shown.map((location) => [location.id, location]));
-  if (freshNoaaSnapshot) {
-    candidates.set(freshNoaaSnapshot.location.id, freshNoaaSnapshot.location);
+  if (noaaSnapshot) {
+    candidates.set(noaaSnapshot.location.id, noaaSnapshot.location);
   }
   const seen = new Set();
   const alerts = [];
   for (const location of candidates.values()) {
-    const result = resultFor(location);
-    for (const alert of result.alerts) {
+    const usesSavedNoaa = location.id === noaaLocationId && savedNoaaSnapshot;
+    const isNoaa = (alert) =>
+      (alert.sources ?? [{ name: alert.source }]).some(({ name }) => name === NOAA_SOURCE);
+    const reports = usesSavedNoaa
+      ? [
+          ...resultFor(location).alerts.filter((alert) => !isNoaa(alert)),
+          ...savedNoaaSnapshot.result.alerts.filter(isNoaa),
+        ]
+      : resultFor(location).alerts;
+    for (const alert of reports) {
       const sources = alert.sources ?? [{ name: alert.source }];
       const noaa = sources.some(({ name }) => name === NOAA_SOURCE);
       if (!shownIds.has(location.id) && !noaa) continue;
-      if (noaa && freshNoaaSnapshot && location.id !== freshNoaaLocationId) continue;
+      if (noaa && noaaSnapshot && location.id !== noaaLocationId) continue;
       if (!isWorldwideAlert(alert) || seen.has(alert.id)) continue;
       seen.add(alert.id);
-      alerts.push(alert);
+      alerts.push(noaa && savedNoaaSnapshot
+        ? { ...alert, cachedNoaaAsOf: savedNoaaSnapshot.result.feedCoverage[NOAA_SOURCE] }
+        : alert);
     }
   }
   return filterAlerts(alerts);
@@ -1120,6 +1148,12 @@ function renderWorldwide(alerts) {
 
   const active = activeAlerts(alerts);
   renderSeverityBadge(node, active);
+  const cachedAsOf = alerts.find((alert) => alert.cachedNoaaAsOf != null)?.cachedNoaaAsOf;
+  const stale = node.querySelector("[data-stale]");
+  stale.hidden = cachedAsOf == null;
+  if (!stale.hidden) {
+    stale.textContent = `NOAA alerts as of ${formatAsOf(new Date(cachedAsOf))}, may be stale.`;
+  }
   node.querySelector("[data-alert-status]").textContent =
     `${pluralise(alerts.length, "alert", "alerts")} in the last ${ALERT_WINDOW_DAYS} days affecting every location. ${active.length} active now.`;
 
@@ -1290,6 +1324,7 @@ function savedResult(location, errors) {
     stale: true,
     asOf: saved?.asOf ?? null,
     missing: saved?.missing ?? [],
+    feedCoverage: saved?.feedCoverage ?? {},
   };
 }
 
@@ -1358,19 +1393,52 @@ function refreshIsCurrent(generation, setup) {
   );
 }
 
+async function showAlertResult(location, result, alertIdsAtStart, generation, setup) {
+  const checkInSave = await syncSafetyCheckIns(
+    location,
+    {
+      alerts: applyThresholds(
+        result.alerts.filter((alert) => !isWorldwideAlert(alert)),
+        location.watch,
+      ).shown,
+      errors: result.errors,
+      alertIdsAtStart,
+    },
+    () => refreshIsCurrent(generation, setup),
+  );
+  if (!refreshIsCurrent(generation, setup)) return;
+  if (checkInSave) {
+    if (checkInSave.resolved) {
+      checkInErrors.delete(location.id);
+      syncSavedCheckIns(location);
+    } else {
+      if (checkInSave.triggered) {
+        for (const person of location.people) person.safeAt = null;
+      }
+      checkInErrors.set(
+        location.id,
+        "Could not save the latest safety check-in reset. Check browser storage; saved statuses may be out of date.",
+      );
+    }
+  }
+  results.set(location.id, result);
+  render();
+}
+
 async function loadAlertsFor(location, generation, setup) {
   if (!refreshIsCurrent(generation, setup)) return;
   results.set(location.id, { status: "loading", alerts: [], errors: [] });
+  const alertIdsAtStart = [...(location.alertIds ?? [])];
   try {
     // A snapshot: another tab can change the location while the feeds answer.
     const { lat, lon, watch } = location;
-    const alertIdsAtStart = [...(location.alertIds ?? [])];
     const {
       alerts,
       errors,
       missing,
       failed,
       noaaCompletionOrder,
+      feedCoverage,
     } = await fetchAlerts({
       lat,
       lon,
@@ -1378,49 +1446,13 @@ async function loadAlertsFor(location, generation, setup) {
     });
     if (!refreshIsCurrent(generation, setup)) return;
     if (failed) {
-      results.set(location.id, savedResult(location, errors));
-      render();
+      await showAlertResult(location, savedResult(location, errors), alertIdsAtStart, generation, setup);
       return;
     }
     const asOf = new Date().toISOString();
-    saveAlerts(location, { alerts, asOf, missing }, locations);
-    // Worldwide alerts reach every location, so they never single one out for
-    // a safety check-in.
-    const checkInSave = await syncSafetyCheckIns(
-      location,
-      {
-        alerts: applyThresholds(
-          alerts.filter((alert) => !isWorldwideAlert(alert)),
-          location.watch,
-        ).shown,
-        errors,
-        alertIdsAtStart,
-      },
-      () => refreshIsCurrent(generation, setup),
-    );
+    await saveAlerts(location, { alerts, asOf, missing, feedCoverage }, locations);
     if (!refreshIsCurrent(generation, setup)) return;
-    if (checkInSave) {
-      if (checkInSave.resolved) {
-        checkInErrors.delete(location.id);
-        const fresh = loadLocations().find(({ id }) => id === location.id);
-        if (fresh) {
-          location.alertIds = fresh.alertIds;
-          for (const person of location.people) {
-            const saved = fresh.people.find(({ id }) => id === person.id);
-            if (saved) person.safeAt = saved.safeAt;
-          }
-        }
-      } else {
-        if (checkInSave.triggered) {
-          for (const person of location.people) person.safeAt = null;
-        }
-        checkInErrors.set(
-          location.id,
-          "Could not save the latest safety check-in reset. Check browser storage; saved statuses may be out of date.",
-        );
-      }
-    }
-    results.set(location.id, {
+    await showAlertResult(location, {
       status: "ready",
       alerts,
       errors,
@@ -1428,15 +1460,17 @@ async function loadAlertsFor(location, generation, setup) {
       asOf,
       missing,
       noaaCompletionOrder,
-    });
+    }, alertIdsAtStart, generation, setup);
   } catch (error) {
     if (!refreshIsCurrent(generation, setup)) return;
-    results.set(
-      location.id,
+    await showAlertResult(
+      location,
       savedResult(location, [`Could not load alerts: ${errorMessage(error)}`]),
+      alertIdsAtStart,
+      generation,
+      setup,
     );
   }
-  render();
 }
 
 async function loadWeatherFor(location, generation, setup) {

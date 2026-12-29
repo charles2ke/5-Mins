@@ -257,6 +257,53 @@ test("closes an import preview when locations change in another tab", async ({
   await expect(page.locator("[data-location]")).toHaveCount(2);
 });
 
+test("closes an import preview after local setup changes", async ({ page }) => {
+  await addLocation(page, { name: "Home" });
+  await page.locator("#import-input").setInputFiles({
+    name: "export.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify({
+      app: "5-mins", version: 1,
+      locations: [{ id: "imported", name: "Imported", lat: 10, lon: 20, people: [] }],
+    })),
+  });
+  await expect(page.locator("#import-preview")).toBeVisible();
+  await addLocation(page, { name: "Away" });
+  await expect(page.locator("#import-preview")).toBeHidden();
+  await expect(page.locator("#transfer-status")).toContainText("Your locations changed");
+});
+
+test("reports failed settings and import saves without discarding the preview", async ({ page }) => {
+  await addLocation(page);
+  await page.evaluate(() => {
+    const original = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key === "5-mins.locations.v1") throw new Error("storage unavailable");
+      return original.call(this, key, value);
+    };
+  });
+  await page.locator("[data-watch-form]").evaluate((form) => {
+    form.closest("details").open = true;
+  });
+  await page.getByRole("button", { name: "Save alert settings" }).click();
+  await expect(page.locator("[data-watch-status]")).toBeEmpty();
+  await expect(page.locator("#background-sync-warning")).toContainText(
+    "Your setup changes could not be saved",
+  );
+  await page.locator("#import-input").setInputFiles({
+    name: "export.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify({
+      app: "5-mins", version: 1,
+      locations: [{ id: "imported", name: "Imported", lat: 10, lon: 20, people: [] }],
+    })),
+  });
+  await page.getByRole("button", { name: "Import", exact: true }).click();
+  await expect(page.locator("#import-preview")).toBeVisible();
+  await expect(page.locator("#transfer-status")).toContainText("could not be saved");
+  await expect(page.locator("#transfer-status")).not.toContainText(/^Imported/);
+});
+
 test("rejects invalid coordinates", async ({ page }) => {
   await addLocation(page, { name: "Nowhere", lat: "999", lon: "0" });
   await expect(

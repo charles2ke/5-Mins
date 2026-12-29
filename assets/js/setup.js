@@ -58,6 +58,8 @@ let pendingImport = null;
 let backgroundSyncSaveGeneration = 0;
 let backgroundSyncSaveQueue = Promise.resolve();
 const BACKGROUND_SYNC_PENDING_KEY = "5-mins.background-sync-pending.v1";
+const SETUP_SAVE_WARNING =
+  "Your setup changes could not be saved. Check browser storage; they will be lost if you reload.";
 const BACKGROUND_SYNC_WARNING =
   "The background-alert watch list could not be updated. Check browser storage; it may be out of date. A later save will retry.";
 
@@ -107,7 +109,12 @@ function createBackgroundSyncToken() {
     `sync-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
-function persist() {
+function persist(invalidateImport = true) {
+  if (invalidateImport && pendingImport !== null) {
+    closePreview();
+    transferStatus.textContent =
+      "Your locations changed. The import preview was closed; review the import again before importing.";
+  }
   const locationsSaved = saveLocations(locations);
   // A link or QR code on screen would no longer match what is stored.
   hideShare();
@@ -123,10 +130,10 @@ function persist() {
   if (!locationsSaved) {
     showBackgroundSyncWarning(
       markerSaved
-        ? BACKGROUND_SYNC_WARNING
-        : `${BACKGROUND_SYNC_WARNING} This warning may not survive a reload because browser storage is unavailable.`,
+        ? `${SETUP_SAVE_WARNING} ${BACKGROUND_SYNC_WARNING}`
+        : `${SETUP_SAVE_WARNING} This warning may not survive a reload because browser storage is unavailable.`,
     );
-    return;
+    return false;
   }
   const save = backgroundSyncSaveQueue
     .catch(() => {})
@@ -162,6 +169,7 @@ function persist() {
       }
     },
   );
+  return true;
 }
 
 function renderPeople(node, location) {
@@ -247,9 +255,9 @@ function renderWatch(node, location) {
     }
     clearError(error);
     location.watch = watch;
-    persist();
+    const saved = persist();
     summary.textContent = watchSummary(watch);
-    status.textContent = "Saved.";
+    status.textContent = saved ? "Saved." : "";
   });
 }
 
@@ -468,9 +476,15 @@ importInput.addEventListener("change", async () => {
 
 importConfirm.addEventListener("click", () => {
   const count = pendingImport.length;
+  const previous = locations;
   ({ locations } = mergeImport(locations, pendingImport));
+  if (!persist(false)) {
+    locations = previous;
+    transferStatus.textContent =
+      "The import preview is still open because the imported locations could not be saved.";
+    return;
+  }
   closePreview();
-  persist();
   render();
   transferStatus.textContent = `Imported ${count} ${count === 1 ? "location" : "locations"}.`;
 });

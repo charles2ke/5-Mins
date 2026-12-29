@@ -356,12 +356,12 @@ test("replaces refreshed components while carrying only the failed feed", async 
       url: "https://eonet.gsfc.nasa.gov/",
     };
     const asOf = new Date(now - hour).toISOString();
-    saveAlerts(
+    await saveAlerts(
       location,
       { alerts: mergeAlerts([gdacs("old GDACS component", now - 2 * hour), eonet]), asOf },
       [location],
     );
-    saveAlerts(
+    await saveAlerts(
       location,
       {
         alerts: mergeAlerts([gdacs("new GDACS component", now)]),
@@ -454,7 +454,7 @@ test("drops ambiguous legacy merged cards but keeps a known single-feed card", a
         },
       }),
     );
-    saveAlerts(
+    await saveAlerts(
       mixedLocation,
       {
         alerts: mergeAlerts([
@@ -474,7 +474,7 @@ test("drops ambiguous legacy merged cards but keeps a known single-feed card", a
       [mixedLocation, singleLocation],
     );
 
-    saveAlerts(
+    await saveAlerts(
       singleLocation,
       {
         alerts: [],
@@ -512,7 +512,7 @@ test("saved cache identity includes the location radius", async ({ page }) => {
       lon: -80,
       watch: { radiusKm: 500 },
     };
-    saveAlerts(
+    await saveAlerts(
       location,
       { alerts: [], asOf: new Date().toISOString() },
       [location],
@@ -559,7 +559,7 @@ test("cache age includes prior coverage even when a successful feed was empty", 
     const now = Date.now();
     const oldAsOf = new Date(now - 24 * 60 * 60 * 1000).toISOString();
     const newAsOf = new Date(now).toISOString();
-    saveAlerts(
+    await saveAlerts(
       location,
       {
         alerts: [
@@ -574,7 +574,7 @@ test("cache age includes prior coverage even when a successful feed was empty", 
       },
       [location],
     );
-    saveAlerts(
+    await saveAlerts(
       location,
       {
         alerts: [],
@@ -602,7 +602,7 @@ test("cache age resets when the failed feed was already uncovered", async ({
     const now = Date.now();
     const oldAsOf = new Date(now - 24 * 60 * 60 * 1000).toISOString();
     const newAsOf = new Date(now).toISOString();
-    saveAlerts(
+    await saveAlerts(
       location,
       {
         alerts: [],
@@ -611,7 +611,7 @@ test("cache age resets when the failed feed was already uncovered", async ({
       },
       [location],
     );
-    saveAlerts(
+    await saveAlerts(
       location,
       {
         alerts: [],
