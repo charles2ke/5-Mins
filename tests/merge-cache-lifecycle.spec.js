@@ -85,6 +85,48 @@ test("a recent report without updated time outlives a GDACS end for one day", as
   expect(merged.activeUntil).toBe(merged.expectedUntil);
 });
 
+test("an open GDACS event stays active when EONET has closed it", async ({
+  page,
+}) => {
+  await page.goto("/setup.html");
+  const lifecycle = await page.evaluate(async () => {
+    const { mergeAlerts } = await import("/assets/js/merge.js");
+    const { activeUntil } = await import("/assets/js/alerts.js");
+    const now = Date.now();
+    const hour = 60 * 60 * 1000;
+    const effective = new Date(now - 5 * hour).toISOString();
+    const [alert] = mergeAlerts([
+      {
+        id: "gdacs-open",
+        source: "GDACS global disaster alerts",
+        hazard: "storm",
+        severity: "Severe",
+        effective,
+        updated: new Date(now - 4 * hour).toISOString(),
+        ongoing: true,
+        position: { lat: 25, lon: -80 },
+      },
+      {
+        id: "eonet-closed",
+        source: "NASA EONET natural events",
+        hazard: "storm",
+        severity: "Unknown",
+        effective,
+        updated: new Date(now - hour).toISOString(),
+        expires: new Date(now - hour).toISOString(),
+        ongoing: false,
+        position: { lat: 25, lon: -80 },
+      },
+    ]);
+    return { ongoing: alert.ongoing, activeUntil: activeUntil(alert) };
+  });
+
+  expect(lifecycle).toEqual({
+    ongoing: true,
+    activeUntil: Number.POSITIVE_INFINITY,
+  });
+});
+
 test("EONET earthquakes expire 24 hours after their last report", async ({
   page,
 }) => {

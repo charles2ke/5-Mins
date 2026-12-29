@@ -1,6 +1,9 @@
 import { isHazard } from "./hazards.js";
 
 const STORAGE_KEY = "5-mins.locations.v1";
+const WRITE_LOCK_DB = "5-mins";
+const WRITE_LOCK_STORE = "background";
+const CHECK_IN_WRITE_LOCK = "check-ins";
 
 function createId() {
   if (globalThis.crypto && typeof globalThis.crypto.randomUUID === "function") {
@@ -195,12 +198,62 @@ export function saveLocations(locations, storage) {
   }
 }
 
+function openWriteLockDb() {
+  return new Promise((resolve, reject) => {
+    let request;
+    try {
+      request = indexedDB.open(WRITE_LOCK_DB, 1);
+    } catch (error) {
+      reject(error);
+      return;
+    }
+    request.onupgradeneeded = () => {
+      if (!request.result.objectStoreNames.contains(WRITE_LOCK_STORE)) {
+        request.result.createObjectStore(WRITE_LOCK_STORE);
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+/**
+ * Runs a synchronous localStorage update inside a serialized IndexedDB
+ * readwrite transaction. The first request callback waits for other tabs'
+ * transactions on this store to finish before reading and writing the list.
+ */
+async function withCheckInWriteLock(change) {
+  const db = await openWriteLockDb();
+  try {
+    return await new Promise((resolve, reject) => {
+      let result;
+      const transaction = db.transaction(WRITE_LOCK_STORE, "readwrite");
+      const store = transaction.objectStore(WRITE_LOCK_STORE);
+      const request = store.get(CHECK_IN_WRITE_LOCK);
+      request.onsuccess = () => {
+        try {
+          result = change();
+        } catch (error) {
+          transaction.abort();
+          reject(error);
+        }
+      };
+      transaction.oncomplete = () => resolve(result);
+      transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
+    });
+  } finally {
+    db.close();
+  }
+}
+
 /**
  * Stores only what the home page changes about a location: the alerts seen and
  * who is safe. The rest is read again first, so a page that has been open for
- * a while never undoes what was set up or imported in another tab.
+ * a while never undoes what was set up or imported in another tab. The
+ * IndexedDB transaction serializes read/modify/write cycles across tabs.
  */
-export function saveCheckIns(
+export async function saveCheckIns(
   location,
   storage = globalThis.localStorage,
   changedPersonId = null,
@@ -208,43 +261,79 @@ export function saveCheckIns(
   syncAlertIds = false,
   previousAlertIds = null,
   resetAlertGroups = null,
+  isStillCurrent = null,
+  expectedAlertIds = null,
 ) {
-  const stored = loadLocations(storage);
-  const target = stored.find(({ id }) => id === location.id);
-  if (!target) return null;
-  const freshTargetIds = new Set(target.alertIds);
-  if (syncAlertIds && Array.isArray(location.alertIds)) {
-    const desiredIds = location.alertIds.filter((id) => typeof id === "string");
-    const baselineIds = Array.isArray(previousAlertIds)
-      ? previousAlertIds.filter((id) => typeof id === "string")
-      : desiredIds;
-    const baseline = new Set(baselineIds);
-    // IDs added by another tab after the refresh snapshot are concurrent
-    // additions. Everything removed from a complete feed result stays removed.
-    const concurrentIds = target.alertIds
-      .filter((id) => typeof id === "string" && !baseline.has(id));
-    target.alertIds = [...new Set([...desiredIds, ...concurrentIds])];
-  }
+  const snapshot = {
+    id: location.id,
+    alertIds: Array.isArray(location.alertIds) ? [...location.alertIds] : location.alertIds,
+    people: Array.isArray(location.people)
+      ? location.people.map(({ id, safeAt }) => ({ id, safeAt }))
+      : [],
+  };
+  const previousIds = Array.isArray(previousAlertIds)
+    ? [...previousAlertIds]
+    : previousAlertIds;
+  const resetGroups = Array.isArray(resetAlertGroups)
+    ? resetAlertGroups.map((ids) => [...ids])
+    : resetAlertGroups;
+  const expectedIds = Array.isArray(expectedAlertIds)
+    ? expectedAlertIds.filter((id) => typeof id === "string")
+    : null;
 
-  let shouldClear = clearCheckIns;
-  if (clearCheckIns && Array.isArray(resetAlertGroups)) {
-    shouldClear = resetAlertGroups.some((ids) =>
-      !ids.some((id) => freshTargetIds.has(id)),
-    );
-  } else if (clearCheckIns && syncAlertIds) {
-    const desiredIds = new Set(location.alertIds);
-    shouldClear = [...desiredIds].some((id) => !freshTargetIds.has(id));
-  }
+  try {
+    return await withCheckInWriteLock(() => {
+      if (typeof isStillCurrent === "function" && !isStillCurrent()) return null;
+      const stored = loadLocations(storage);
+      const target = stored.find(({ id }) => id === snapshot.id);
+      if (!target) return null;
+      if (expectedIds) {
+        const freshIds = new Set(target.alertIds);
+        const expected = new Set(expectedIds);
+        if (
+          freshIds.size !== expected.size ||
+          [...expected].some((id) => !freshIds.has(id))
+        ) {
+          return null;
+        }
+      }
+      const freshTargetIds = new Set(target.alertIds);
+      if (syncAlertIds && Array.isArray(snapshot.alertIds)) {
+        const desiredIds = snapshot.alertIds.filter((id) => typeof id === "string");
+        const baselineIds = Array.isArray(previousIds)
+          ? previousIds.filter((id) => typeof id === "string")
+          : desiredIds;
+        const baseline = new Set(baselineIds);
+        // IDs added by another tab after the refresh snapshot are concurrent
+        // additions. Everything removed from a complete feed result stays removed.
+        const concurrentIds = target.alertIds
+          .filter((id) => typeof id === "string" && !baseline.has(id));
+        target.alertIds = [...new Set([...desiredIds, ...concurrentIds])];
+      }
 
-  if (shouldClear) {
-    for (const person of target.people) person.safeAt = null;
-  }
+      let shouldClear = clearCheckIns;
+      if (clearCheckIns && Array.isArray(resetGroups)) {
+        shouldClear = resetGroups.some((ids) =>
+          !ids.some((id) => freshTargetIds.has(id)),
+        );
+      } else if (clearCheckIns && syncAlertIds) {
+        const desiredIds = new Set(snapshot.alertIds);
+        shouldClear = [...desiredIds].some((id) => !freshTargetIds.has(id));
+      }
 
-  for (const person of target.people) {
-    const known = location.people.find(({ id }) => id === person.id);
-    if (known && changedPersonId === person.id) person.safeAt = known.safeAt;
+      if (shouldClear) {
+        for (const person of target.people) person.safeAt = null;
+      }
+
+      for (const person of target.people) {
+        const known = snapshot.people.find(({ id }) => id === person.id);
+        if (known && changedPersonId === person.id) person.safeAt = known.safeAt;
+      }
+      return saveLocations(stored, storage) ? target : null;
+    });
+  } catch {
+    return null;
   }
-  return saveLocations(stored, storage) ? target : null;
 }
 
 function setupOf(locations) {

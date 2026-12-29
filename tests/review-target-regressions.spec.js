@@ -7,6 +7,91 @@ import {
   weatherAlert,
 } from "./alerting-helpers.js";
 
+const tokyo = {
+  id: "tokyo",
+  name: "Tokyo office",
+  city: "Tokyo",
+  country: "Japan",
+  lat: 35.6762,
+  lon: 139.6503,
+  people: [],
+};
+
+function cachedNoaaAlert(headline) {
+  return {
+    id: "swpc-cached",
+    ids: ["swpc-cached"],
+    source: "NOAA Space Weather Prediction Center",
+    sources: [{
+      name: "NOAA Space Weather Prediction Center",
+      url: "https://www.swpc.noaa.gov/noaa-scales-explanation",
+    }],
+    event: "Space weather warning",
+    hazard: "other",
+    severity: "Extreme",
+    headline,
+    area: "Worldwide",
+    effective: "2026-05-11T04:00:00.000Z",
+    expires: null,
+    ongoing: null,
+    url: "https://www.swpc.noaa.gov/noaa-scales-explanation",
+  };
+}
+
+async function seedCachedMiami(page) {
+  const asOf = "2026-05-11T05:30:00.000Z";
+  await page.addInitScript(
+    ({ locations, entry }) => {
+      localStorage.setItem("5-mins.locations.v1", JSON.stringify(locations));
+      localStorage.setItem(
+        "5-mins.alerts.v1",
+        JSON.stringify({ miami: entry }),
+      );
+    },
+    {
+      locations: [tokyo, miami],
+      entry: {
+        alerts: [cachedNoaaAlert("Cached NOAA bulletin")],
+        asOf,
+        coverageAsOf: asOf,
+        feedCoverage: {},
+        missing: [],
+        lat: miami.lat,
+        lon: miami.lon,
+        radiusKm: null,
+      },
+    },
+  );
+}
+
+async function stubTokyoSuccessMiamiFailure(page, firstNoaaResponse) {
+  await stub(page);
+  const feedRequests = new Map();
+  await page.route(
+    /^https:\/\/(earthquake\.usgs\.gov|www\.gdacs\.org|eonet\.gsfc\.nasa\.gov)\//,
+    async (route) => {
+      const origin = new URL(route.request().url()).origin;
+      const count = (feedRequests.get(origin) ?? 0) + 1;
+      feedRequests.set(origin, count);
+      if (count === 1) {
+        await route.fallback();
+      } else {
+        await route.abort();
+      }
+    },
+  );
+  await page.route("https://api.weather.gov/**", (route) => route.abort());
+  let noaaRequests = 0;
+  await page.route("https://services.swpc.noaa.gov/**", async (route) => {
+    noaaRequests += 1;
+    if (noaaRequests === 1 && firstNoaaResponse !== null) {
+      await route.fulfill({ json: firstNoaaResponse });
+    } else {
+      await route.abort();
+    }
+  });
+}
+
 test("NWS transitive references leave only the newest explicit update", async ({
   page,
 }) => {
@@ -260,4 +345,103 @@ test("explicit sameAs identifiers take priority over fuzzy place and time", asyn
     ["usgs"],
     ["gdacs-explicit", "eonet-explicit"],
   ]);
+});
+
+test("fresh NOAA from a filtered-out location replaces cached worldwide alerts", async ({
+  page,
+}) => {
+  await page.clock.setFixedTime("2026-05-11T06:00:00Z");
+  await seedCachedMiami(page);
+  await stubTokyoSuccessMiamiFailure(page, [{
+    product_id: "WARK05-2290",
+    issue_datetime: "2026-05-11 05:45:00.000",
+    message:
+      "Space Weather Message Code: WARK05\r\n\r\nWARNING: Fresh filtered NOAA bulletin\r\n",
+  }]);
+  await page.goto("/?city=miami");
+
+  const worldwide = page.locator('[data-location][data-worldwide]');
+  await expect(page.locator('[data-location-id="miami"]')).toHaveCount(1);
+  await expect(worldwide).toContainText("Fresh filtered NOAA bulletin");
+  await expect(worldwide).not.toContainText("Cached NOAA bulletin");
+});
+
+test("does not show worldwide alerts when no place matches the filters", async ({
+  page,
+}) => {
+  await page.clock.setFixedTime("2026-05-11T06:00:00Z");
+  await seedCachedMiami(page);
+  await stubTokyoSuccessMiamiFailure(page, [{
+    product_id: "WARK05-2291",
+    issue_datetime: "2026-05-11 05:45:00.000",
+    message:
+      "Space Weather Message Code: WARK05\r\n\r\nWARNING: Fresh filtered NOAA bulletin\r\n",
+  }]);
+  await page.goto("/?country=canada");
+
+  await expect(page.locator("[data-location][data-worldwide]")).toHaveCount(0);
+  await expect(page.getByText("No location matches the selected filters.")).toBeVisible();
+});
+
+test("a partial refresh missing NOAA does not supersede cached worldwide alerts", async ({
+  page,
+}) => {
+  await page.clock.setFixedTime("2026-05-11T06:00:00Z");
+  await seedCachedMiami(page);
+  await stubTokyoSuccessMiamiFailure(page, null);
+  await page.goto("/");
+
+  await expect(page.locator('[data-location][data-worldwide]')).toContainText(
+    "Cached NOAA bulletin",
+  );
+});
+
+test("an empty successful NOAA response supersedes cached worldwide alerts", async ({
+  page,
+}) => {
+  await page.clock.setFixedTime("2026-05-11T06:00:00Z");
+  await seedCachedMiami(page);
+  await stubTokyoSuccessMiamiFailure(page, []);
+  await page.goto("/");
+
+  await expect(page.locator('[data-location-id="miami"]')).toHaveCount(1);
+  await expect(page.locator('[data-location][data-worldwide]')).toHaveCount(0);
+});
+
+test("the latest completed NOAA response wins over slower unrelated feeds", async ({
+  page,
+}) => {
+  await page.clock.setFixedTime("2026-05-11T06:00:00Z");
+  await stub(page);
+  let noaaRequests = 0;
+  await page.route("https://services.swpc.noaa.gov/**", async (route) => {
+    noaaRequests += 1;
+    const first = noaaRequests === 1;
+    if (!first) await new Promise((resolve) => setTimeout(resolve, 100));
+    await route.fulfill({
+      json: [{
+        product_id: first ? "WARK05-early" : "WARK05-late",
+        issue_datetime: first
+          ? "2026-05-11 05:44:00.000"
+          : "2026-05-11 05:45:00.000",
+        message: `Space Weather Message Code: WARK05\r\n\r\nWARNING: ${
+          first ? "Earlier NOAA response" : "Latest NOAA response"
+        }\r\n`,
+      }],
+    });
+  });
+  let gdacsRequests = 0;
+  await page.route("https://www.gdacs.org/**", async (route) => {
+    gdacsRequests += 1;
+    if (gdacsRequests === 1) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    await route.fallback();
+  });
+  await seed(page, [tokyo, miami]);
+  await page.goto("/");
+
+  const worldwide = page.locator('[data-location][data-worldwide]');
+  await expect(worldwide).toContainText("Latest NOAA response");
+  await expect(worldwide).not.toContainText("Earlier NOAA response");
 });

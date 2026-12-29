@@ -63,7 +63,7 @@ function matchScore(a, b) {
  */
 function outlivesEnd(alert, group, now) {
   if (activeUntil(alert) !== Number.POSITIVE_INFINITY) return true;
-  const ends = endedReports(group, now)
+  const ends = relevantEnds(alert, group, now)
     .map((other) => timeValue(other.expires ?? other.updated ?? other.effective));
   const updated = timeValue(alert.updated);
   const seen =
@@ -79,15 +79,23 @@ function endedReports(group, now) {
     .filter((other) => other.ongoing === false || other.expires);
 }
 
+function relevantEnds(alert, group, now) {
+  const ends = endedReports(group, now);
+  // An explicitly current GDACS report is not closed by another feed.
+  return alert.source === "GDACS global disaster alerts" && alert.ongoing === true
+    ? ends.filter((other) => other.source === alert.source)
+    : ends;
+}
+
 function combine(group, now = Date.now()) {
   const [first] = group;
   const worst = group.reduce((found, alert) =>
     severityRank(alert.severity) < severityRank(found.severity) ? alert : found,
   );
   // An old open report cannot overrule an end unless its last sighting is recent.
-  const hasEnd = endedReports(group, now).length > 0;
   const until = (alert) =>
-    hasEnd && activeUntil(alert) === Number.POSITIVE_INFINITY
+    relevantEnds(alert, group, now).length > 0 &&
+    activeUntil(alert) === Number.POSITIVE_INFINITY
       ? timeValue(alert.updated ?? alert.effective) + DAY
       : activeUntil(alert);
   const latest = group
@@ -97,7 +105,7 @@ function combine(group, now = Date.now()) {
     );
   const cappedOpen =
     activeUntil(latest) === Number.POSITIVE_INFINITY &&
-    hasEnd;
+    relevantEnds(latest, group, now).length > 0;
   const { sameAs, ...merged } = first;
   return {
     ...merged,

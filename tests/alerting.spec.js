@@ -58,13 +58,13 @@ test("preserves concurrent check-ins and explicit resets in storage", async ({
     freshLocation.alertIds = ["fresh-from-another-tab"];
     localStorage.setItem(STORAGE_KEY, JSON.stringify([freshLocation]));
 
-    saveCheckIns(stale, localStorage, "alan");
+    await saveCheckIns(stale, localStorage, "alan");
 
     const afterPersonChange = JSON.parse(
       localStorage.getItem(STORAGE_KEY),
     )[0];
 
-    saveCheckIns(location, localStorage, null, true, true);
+    await saveCheckIns(location, localStorage, null, true, true);
     const afterReset = JSON.parse(localStorage.getItem(STORAGE_KEY))[0];
 
     return { afterPersonChange, afterReset };

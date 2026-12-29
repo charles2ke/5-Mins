@@ -60,6 +60,8 @@ const locations = loadLocations();
 const results = new Map();
 /** Live weather per location id: `{ status, weather, error }`. */
 const weatherResults = new Map();
+/** Safety check-in persistence errors, shown until the next successful save. */
+const checkInErrors = new Map();
 /**
  * `severity` holds every selected severity key; empty means "all of them".
  * `worldwide` is false while the reader hides the alerts that reach every
@@ -77,6 +79,7 @@ const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 let expiryTimer = null;
 /** Id of the card that lists the alerts affecting every location. */
 const WORLDWIDE_ID = "worldwide";
+const NOAA_SOURCE = "NOAA Space Weather Prediction Center";
 let selectedId = null;
 /** True while a refresh of the alert and weather feeds is in flight. */
 let refreshing = false;
@@ -204,11 +207,35 @@ function filterAlerts(alerts) {
 
 /** Every worldwide alert reported for `shown`, each listed only once. */
 function worldwideAlerts(shown) {
-  if (!filters.worldwide) return [];
+  if (!filters.worldwide || shown.length === 0) return [];
+  const freshNoaaSnapshot = locations
+    .map((location) => ({ location, result: resultFor(location) }))
+    .filter(
+      ({ result }) =>
+        result.stale === false &&
+        !result.missing?.includes(NOAA_SOURCE),
+    )
+    .sort(
+      (a, b) =>
+        (a.result.noaaCompletionOrder ?? 0) -
+        (b.result.noaaCompletionOrder ?? 0),
+    )
+    .at(-1);
+  const freshNoaaLocationId = freshNoaaSnapshot?.location.id;
+  const shownIds = new Set(shown.map(({ id }) => id));
+  const candidates = new Map(shown.map((location) => [location.id, location]));
+  if (freshNoaaSnapshot) {
+    candidates.set(freshNoaaSnapshot.location.id, freshNoaaSnapshot.location);
+  }
   const seen = new Set();
   const alerts = [];
-  for (const location of shown) {
-    for (const alert of resultFor(location).alerts) {
+  for (const location of candidates.values()) {
+    const result = resultFor(location);
+    for (const alert of result.alerts) {
+      const sources = alert.sources ?? [{ name: alert.source }];
+      const noaa = sources.some(({ name }) => name === NOAA_SOURCE);
+      if (!shownIds.has(location.id) && !noaa) continue;
+      if (noaa && freshNoaaSnapshot && location.id !== freshNoaaLocationId) continue;
       if (!isWorldwideAlert(alert) || seen.has(alert.id)) continue;
       seen.add(alert.id);
       alerts.push(alert);
@@ -245,9 +272,30 @@ function safeCount(location) {
   return location.people.filter((person) => person.safeAt).length;
 }
 
-function syncSafetyCheckIns(location, { alerts, errors, alertIdsAtStart }) {
+function sameAlertIds(left, right) {
+  const first = new Set(left ?? []);
+  const second = new Set(right ?? []);
+  return first.size === second.size && [...first].every((id) => second.has(id));
+}
+
+function syncSavedCheckIns(location) {
+  const fresh = loadLocations().find(({ id }) => id === location.id);
+  if (!fresh) return null;
+  location.alertIds = fresh.alertIds;
+  for (const person of location.people) {
+    const saved = fresh.people.find(({ id }) => id === person.id);
+    if (saved) person.safeAt = saved.safeAt;
+  }
+  return fresh;
+}
+
+async function syncSafetyCheckIns(
+  location,
+  { alerts, errors, alertIdsAtStart },
+  isStillCurrent,
+) {
   const current = new Set(alerts.flatMap((alert) => alert.ids));
-  if (current.size === 0 && errors.length > 0) return;
+  if (current.size === 0 && errors.length > 0) return null;
 
   const snapshot = new Set(
     Array.isArray(alertIdsAtStart) ? alertIdsAtStart : location.alertIds,
@@ -270,29 +318,24 @@ function syncSafetyCheckIns(location, { alerts, errors, alertIdsAtStart }) {
   const sameAlerts =
     reconciled.size === snapshot.size &&
     [...reconciled].every((id) => snapshot.has(id));
-  if (triggered || !sameAlerts) {
-    location.alertIds = [...reconciled];
-    const resolved = saveCheckIns(
-      location,
-      globalThis.localStorage,
-      null,
-      triggered,
-      true,
-      [...snapshot],
-      resetAlertGroups,
-    );
-    if (resolved) {
-      location.alertIds = resolved.alertIds;
-      for (const person of location.people) {
-        const savedPerson = resolved.people.find(({ id }) => id === person.id);
-        if (savedPerson) person.safeAt = savedPerson.safeAt;
-      }
-    } else if (triggered) {
-      // Storage can reject the save. Keep the UI's reset behavior instead of
-      // leaving a stale safe state on screen.
-      for (const person of location.people) person.safeAt = null;
-    }
-  }
+  if (!triggered && sameAlerts) return null;
+
+  const nextLocation = {
+    ...location,
+    alertIds: [...reconciled],
+    people: location.people.map((person) => ({ ...person })),
+  };
+  const resolved = await saveCheckIns(
+    nextLocation,
+    globalThis.localStorage,
+    null,
+    triggered,
+    true,
+    [...snapshot],
+    resetAlertGroups,
+    isStillCurrent,
+  );
+  return { resolved, triggered };
 }
 
 /* ---------------------------------------------------------------- filters */
@@ -682,6 +725,7 @@ function fillAlertList(list, alerts, active) {
 
   for (const alert of alerts) {
     const item = alertTemplate.content.firstElementChild.cloneNode(true);
+    item.dataset.alertIds = JSON.stringify(alert.ids ?? [alert.id]);
     item.dataset.severity = alert.severity;
     item.dataset.active = String(active);
     item.querySelector("[data-alert-severity]").textContent = alert.severity;
@@ -812,6 +856,15 @@ function renderPeople(node, location, alerting, warning = null) {
   const summary = node.querySelector("[data-safety-summary]");
   list.textContent = "";
 
+  const checkInError = checkInErrors.get(location.id);
+  if (checkInError) {
+    summary.hidden = false;
+    summary.textContent = checkInError;
+  } else {
+    summary.hidden = true;
+    summary.textContent = "";
+  }
+
   for (const person of location.people) {
     const item = personTemplate.content.firstElementChild.cloneNode(true);
     const checkedIn = Boolean(person.safeAt);
@@ -831,25 +884,90 @@ function renderPeople(node, location, alerting, warning = null) {
     const markSafe = item.querySelector("[data-mark-safe]");
     markSafe.hidden = checkedIn || !alerting;
     markSafe.setAttribute("aria-label", `I'm safe: ${person.name}`);
-    markSafe.addEventListener("click", () => {
-      person.safeAt = new Date().toISOString();
-      // This explicit person update prevents a stale page snapshot from
-      // undoing another tab's concurrent check-in.
-      saveCheckIns(location, globalThis.localStorage, person.id);
+    markSafe.addEventListener("click", async () => {
+      markSafe.disabled = true;
+      const alertIds = [...location.alertIds];
+      const nextLocation = {
+        ...location,
+        alertIds,
+        people: location.people.map((known) => ({
+          ...known,
+          safeAt: known.id === person.id ? new Date().toISOString() : known.safeAt,
+        })),
+      };
+      const resolved = await saveCheckIns(
+        nextLocation,
+        globalThis.localStorage,
+        person.id,
+        false,
+        false,
+        null,
+        null,
+        null,
+        alertIds,
+      );
+      if (resolved) {
+        checkInErrors.delete(location.id);
+        syncSavedCheckIns(location);
+      } else {
+        const fresh = syncSavedCheckIns(location);
+        if (fresh && !sameAlertIds(fresh.alertIds, alertIds)) {
+          checkInErrors.delete(location.id);
+        } else {
+          checkInErrors.set(
+            location.id,
+            "Could not save this safety check-in. Your saved status was not changed; check browser storage and try again.",
+          );
+        }
+      }
       render();
     });
 
     const undoSafe = item.querySelector("[data-undo-safe]");
     undoSafe.hidden = !showSafetyState;
     undoSafe.setAttribute("aria-label", `Undo safe: ${person.name}`);
-    undoSafe.addEventListener("click", () => {
-      person.safeAt = null;
-      saveCheckIns(location, globalThis.localStorage, person.id);
+    undoSafe.addEventListener("click", async () => {
+      undoSafe.disabled = true;
+      const alertIds = [...location.alertIds];
+      const nextLocation = {
+        ...location,
+        alertIds,
+        people: location.people.map((known) => ({
+          ...known,
+          safeAt: known.id === person.id ? null : known.safeAt,
+        })),
+      };
+      const resolved = await saveCheckIns(
+        nextLocation,
+        globalThis.localStorage,
+        person.id,
+        false,
+        false,
+        null,
+        null,
+        null,
+        alertIds,
+      );
+      if (resolved) {
+        checkInErrors.delete(location.id);
+        syncSavedCheckIns(location);
+      } else {
+        const fresh = syncSavedCheckIns(location);
+        if (fresh && !sameAlertIds(fresh.alertIds, alertIds)) {
+          checkInErrors.delete(location.id);
+        } else {
+          checkInErrors.set(
+            location.id,
+            "Could not save this safety check-in. Your saved status was not changed; check browser storage and try again.",
+          );
+        }
+      }
       render();
     });
     list.append(item);
   }
 
+  if (checkInError) return;
   if (!alerting || location.people.length === 0) {
     summary.hidden = true;
     summary.textContent = "";
@@ -1098,7 +1216,7 @@ function renderLocation(location) {
   renderGuidance(node, location, active);
   renderAlerts(node, alerts);
   setupCollapse(node, location.id, () =>
-    rememberShown(location, localAlerts(location)),
+    rememberShown(location, localAlerts(location), node),
   );
   locationList.append(node);
 }
@@ -1147,11 +1265,12 @@ function render() {
   locationList.textContent = "";
   for (const location of shown) {
     renderLocation(location);
-    rememberShown(location, localAlerts(location));
   }
   if (worldwide.length > 0) {
     renderWorldwide(worldwide);
   }
+  observeAlertLayout();
+  rememberVisibleAlerts();
 
   updateCountdowns();
   scheduleExpiry();
@@ -1174,14 +1293,62 @@ function savedResult(location, errors) {
   };
 }
 
-/** The background check skips alerts the reader has already been shown. */
-function rememberShown(location, alerts) {
+function intersectsViewport(element) {
+  const rect = element.getBoundingClientRect();
+  return (
+    rect.bottom > 0 &&
+    rect.top < window.innerHeight &&
+    rect.right > 0 &&
+    rect.left < window.innerWidth
+  );
+}
+
+/** The background check skips urgent alerts the reader has actually seen. */
+function rememberShown(location, alerts, node) {
+  if (!node.isConnected) return;
   if (document.visibilityState !== "visible") return;
+  if (!node.querySelector("[data-location-details]")?.open) return;
   if (collapsed.has(location.id)) return;
   if (!matchesFilters(location, filters)) return;
-  markAlertsSeen(location, filterAlerts(alerts)).catch(() => {
+  const visibleIds = new Set(
+    [...node.querySelectorAll('[data-alert][data-active="true"]')]
+      .filter(intersectsViewport)
+      .flatMap((item) => {
+        try {
+          return JSON.parse(item.dataset.alertIds);
+        } catch {
+          return [];
+        }
+      }),
+  );
+  const visibleAlerts = filterAlerts(alerts).filter((alert) =>
+    (alert.ids ?? [alert.id]).some((id) => visibleIds.has(id)),
+  );
+  markAlertsSeen(location, visibleAlerts).catch(() => {
     // Without IndexedDB there is no background check either.
   });
+}
+
+function rememberVisibleAlerts() {
+  if (document.visibilityState !== "visible") return;
+  for (const location of locations) {
+    const node = [...locationList.querySelectorAll("[data-location-id]")]
+      .find((card) => card.dataset.locationId === location.id);
+    if (node) rememberShown(location, localAlerts(location), node);
+  }
+}
+
+const alertLayoutObserver =
+  typeof ResizeObserver === "function"
+    ? new ResizeObserver(rememberVisibleAlerts)
+    : null;
+
+function observeAlertLayout() {
+  alertLayoutObserver?.disconnect();
+  alertLayoutObserver?.observe(locationList);
+  for (const node of locationList.querySelectorAll("[data-location-id]")) {
+    alertLayoutObserver?.observe(node);
+  }
 }
 
 function refreshIsCurrent(generation, setup) {
@@ -1198,7 +1365,13 @@ async function loadAlertsFor(location, generation, setup) {
     // A snapshot: another tab can change the location while the feeds answer.
     const { lat, lon, watch } = location;
     const alertIdsAtStart = [...(location.alertIds ?? [])];
-    const { alerts, errors, missing, failed } = await fetchAlerts({
+    const {
+      alerts,
+      errors,
+      missing,
+      failed,
+      noaaCompletionOrder,
+    } = await fetchAlerts({
       lat,
       lon,
       watch: { radiusKm: watch?.radiusKm ?? null },
@@ -1213,15 +1386,49 @@ async function loadAlertsFor(location, generation, setup) {
     saveAlerts(location, { alerts, asOf, missing }, locations);
     // Worldwide alerts reach every location, so they never single one out for
     // a safety check-in.
-    syncSafetyCheckIns(location, {
-      alerts: applyThresholds(
-        alerts.filter((alert) => !isWorldwideAlert(alert)),
-        location.watch,
-      ).shown,
+    const checkInSave = await syncSafetyCheckIns(
+      location,
+      {
+        alerts: applyThresholds(
+          alerts.filter((alert) => !isWorldwideAlert(alert)),
+          location.watch,
+        ).shown,
+        errors,
+        alertIdsAtStart,
+      },
+      () => refreshIsCurrent(generation, setup),
+    );
+    if (!refreshIsCurrent(generation, setup)) return;
+    if (checkInSave) {
+      if (checkInSave.resolved) {
+        checkInErrors.delete(location.id);
+        const fresh = loadLocations().find(({ id }) => id === location.id);
+        if (fresh) {
+          location.alertIds = fresh.alertIds;
+          for (const person of location.people) {
+            const saved = fresh.people.find(({ id }) => id === person.id);
+            if (saved) person.safeAt = saved.safeAt;
+          }
+        }
+      } else {
+        if (checkInSave.triggered) {
+          for (const person of location.people) person.safeAt = null;
+        }
+        checkInErrors.set(
+          location.id,
+          "Could not save the latest safety check-in reset. Check browser storage; saved statuses may be out of date.",
+        );
+      }
+    }
+    results.set(location.id, {
+      status: "ready",
+      alerts,
       errors,
-      alertIdsAtStart,
+      stale: false,
+      asOf,
+      missing,
+      noaaCompletionOrder,
     });
-    results.set(location.id, { status: "ready", alerts, errors, stale: false, asOf });
   } catch (error) {
     if (!refreshIsCurrent(generation, setup)) return;
     results.set(
@@ -1393,6 +1600,8 @@ refreshButton.addEventListener("click", () => {
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") render();
 });
+window.addEventListener("scroll", rememberVisibleAlerts, { passive: true });
+window.addEventListener("resize", rememberVisibleAlerts);
 setInterval(updateCountdowns, 30_000);
 
 followOtherTabs(

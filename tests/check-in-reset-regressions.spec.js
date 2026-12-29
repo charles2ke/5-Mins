@@ -1,4 +1,11 @@
 import { expect, test } from "@playwright/test";
+import {
+  activeAlerts,
+  miami,
+  seed,
+  stub,
+  weatherAlert,
+} from "./alerting-helpers.js";
 
 test("check-in reset re-evaluates fresh alert IDs and preserves removals", async ({
   page,
@@ -14,7 +21,7 @@ test("check-in reset re-evaluates fresh alert IDs and preserves removals", async
       watch: { radiusKm: null, minSeverity: "", hazards: [], critical: false },
       people: [{ id: "ada", name: "Ada", contact: "ada@example.com", safeAt: "2026-01-01T10:00:00.000Z" }],
     };
-    const run = (storedIds, snapshotIds, desiredIds, resetGroups, clear) => {
+    const run = async (storedIds, snapshotIds, desiredIds, resetGroups, clear) => {
       const location = {
         ...base,
         people: base.people.map((person) => ({ ...person })),
@@ -22,7 +29,7 @@ test("check-in reset re-evaluates fresh alert IDs and preserves removals", async
       };
       localStorage.setItem(STORAGE_KEY, JSON.stringify([{ ...base, alertIds: storedIds }]));
       location.alertIds = desiredIds;
-      const resolved = saveCheckIns(
+      const resolved = await saveCheckIns(
         location,
         localStorage,
         null,
@@ -36,9 +43,9 @@ test("check-in reset re-evaluates fresh alert IDs and preserves removals", async
         : null;
     };
 
-    const freshReset = run(["old"], ["old"], ["old", "new"], [["new"]], true);
-    const concurrentReset = run(["old", "new"], ["old"], ["old", "new"], [["new"]], true);
-    const removal = run(["old", "concurrent"], ["old"], [], null, false);
+    const freshReset = await run(["old"], ["old"], ["old", "new"], [["new"]], true);
+    const concurrentReset = await run(["old", "new"], ["old"], ["old", "new"], [["new"]], true);
+    const removal = await run(["old", "concurrent"], ["old"], [], null, false);
     return { freshReset, concurrentReset, removal };
   });
 
@@ -50,6 +57,132 @@ test("check-in reset re-evaluates fresh alert IDs and preserves removals", async
   expect(result.removal).toEqual({
     alertIds: ["concurrent"],
     safeAt: "2026-01-01T10:00:00.000Z",
+  });
+});
+
+test("parallel check-ins from separate tabs preserve both people", async ({ page }) => {
+  const secondTab = await page.context().newPage();
+  await Promise.all([page.goto("/setup.html"), secondTab.goto("/setup.html")]);
+  const base = {
+    id: "miami",
+    name: "Miami",
+    lat: 25,
+    lon: -80,
+    watch: { radiusKm: null, minSeverity: "", hazards: [], critical: false },
+    people: [
+      { id: "ada", name: "Ada", contact: "ada@example.com", safeAt: null },
+      { id: "alan", name: "Alan", contact: "alan@example.com", safeAt: null },
+    ],
+    alertIds: ["active"],
+  };
+  await page.evaluate((location) => {
+    localStorage.setItem("5-mins.locations.v1", JSON.stringify([location]));
+  }, base);
+
+  const savePerson = async ({ id, safeAt }) => {
+    const { saveCheckIns } = await import("/assets/js/store.js");
+    const location = JSON.parse(localStorage.getItem("5-mins.locations.v1"))[0];
+    location.people.find((person) => person.id === id).safeAt = safeAt;
+    return saveCheckIns(location, localStorage, id);
+  };
+  const [first, second] = await Promise.all([
+    page.evaluate(savePerson, { id: "ada", safeAt: "2026-12-29T17:00:00.000Z" }),
+    secondTab.evaluate(savePerson, { id: "alan", safeAt: "2026-12-29T17:01:00.000Z" }),
+  ]);
+  expect(first).not.toBeNull();
+  expect(second).not.toBeNull();
+  const saved = await page.evaluate(() =>
+    JSON.parse(localStorage.getItem("5-mins.locations.v1"))[0].people,
+  );
+  expect(saved.map(({ id, safeAt }) => [id, safeAt])).toEqual([
+    ["ada", "2026-12-29T17:00:00.000Z"],
+    ["alan", "2026-12-29T17:01:00.000Z"],
+  ]);
+  await secondTab.close();
+});
+
+test("check-in writes use call-time snapshots and skip invalidated work", async ({
+  page,
+}) => {
+  await page.goto("/setup.html");
+  const result = await page.evaluate(async () => {
+    const { saveCheckIns, STORAGE_KEY } = await import("/assets/js/store.js");
+    const location = {
+      id: "miami",
+      name: "Miami",
+      lat: 25,
+      lon: -80,
+      watch: { radiusKm: null, minSeverity: "", hazards: [], critical: false },
+      people: [{ id: "ada", name: "Ada", contact: "ada@example.com", safeAt: null }],
+      alertIds: ["active"],
+    };
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([location]));
+    location.people[0].safeAt = "2026-12-29T17:00:00.000Z";
+    const pending = saveCheckIns(location, localStorage, "ada");
+    location.people[0].safeAt = null;
+    location.alertIds = ["changed-after-call"];
+    const saved = await pending;
+
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([{
+      ...saved,
+      alertIds: ["new-alert"],
+      people: [{ ...saved.people[0], safeAt: null }],
+    }]));
+    const staleClick = {
+      ...saved,
+      alertIds: ["active"],
+      people: [{ ...saved.people[0], safeAt: "2026-12-29T17:02:00.000Z" }],
+    };
+    const staleResult = await saveCheckIns(
+      staleClick,
+      localStorage,
+      "ada",
+      false,
+      false,
+      null,
+      null,
+      null,
+      ["active"],
+    );
+    const afterStaleClick = JSON.parse(localStorage.getItem(STORAGE_KEY))[0];
+
+    const cancelledLocation = {
+      ...location,
+      alertIds: ["active"],
+      people: [{ ...location.people[0], safeAt: "2026-12-29T17:01:00.000Z" }],
+    };
+    let current = true;
+    const cancelled = saveCheckIns(
+      cancelledLocation,
+      localStorage,
+      "ada",
+      false,
+      false,
+      null,
+      null,
+      () => current,
+    );
+    current = false;
+    const skipped = await cancelled;
+    return {
+      savedAt: saved.people[0].safeAt,
+      savedAlertIds: saved.alertIds,
+      staleResult,
+      afterStaleClick: {
+        alertIds: afterStaleClick.alertIds,
+        safeAt: afterStaleClick.people[0].safeAt,
+      },
+      skipped,
+      stored: JSON.parse(localStorage.getItem(STORAGE_KEY))[0].people[0].safeAt,
+    };
+  });
+  expect(result).toEqual({
+    savedAt: "2026-12-29T17:00:00.000Z",
+    savedAlertIds: ["active"],
+    staleResult: null,
+    afterStaleClick: { alertIds: ["new-alert"], safeAt: null },
+    skipped: null,
+    stored: null,
   });
 });
 
@@ -74,9 +207,79 @@ test("failed check-in storage save is reported without a false success", async (
         : null,
       setItem: () => { throw new DOMException("Storage unavailable", "QuotaExceededError"); },
     };
-    return saveCheckIns(location, storage, null, true, true, ["old"], [["new"]]);
+    return await saveCheckIns(location, storage, null, true, true, ["old"], [["new"]]);
   });
   expect(resolved).toBeNull();
+});
+
+test("check-in is not written when IndexedDB cannot provide the cross-tab lock", async ({
+  page,
+}) => {
+  await page.goto("/setup.html");
+  const result = await page.evaluate(async () => {
+    const { saveCheckIns, STORAGE_KEY } = await import("/assets/js/store.js");
+    const location = {
+      id: "miami",
+      name: "Miami",
+      lat: 25,
+      lon: -80,
+      watch: { radiusKm: null, minSeverity: "", hazards: [], critical: false },
+      people: [{ id: "ada", name: "Ada", contact: "ada@example.com", safeAt: null }],
+      alertIds: ["active"],
+    };
+    const stored = JSON.stringify([location]);
+    let writes = 0;
+    const storage = {
+      getItem: () => stored,
+      setItem: () => { writes += 1; },
+    };
+    const open = indexedDB.open;
+    indexedDB.open = () => { throw new DOMException("IndexedDB unavailable", "InvalidStateError"); };
+    try {
+      location.people[0].safeAt = "2026-12-29T17:00:00.000Z";
+      const saved = await saveCheckIns(location, storage, "ada");
+      return { saved, writes };
+    } finally {
+      indexedDB.open = open;
+    }
+  });
+  expect(result).toEqual({ saved: null, writes: 0 });
+});
+
+test("failed safety check-in stays unchanged and reports the storage failure", async ({
+  page,
+}) => {
+  const place = {
+    ...miami,
+    alertIds: ["urn:oid:active"],
+    people: [{ ...miami.people[0], safeAt: null }],
+  };
+  await stub(page, { weather: [weatherAlert("active")] });
+  await seed(page, [place]);
+  await page.addInitScript(() => {
+    Object.defineProperty(indexedDB, "open", {
+      configurable: true,
+      value: () => {
+        throw new DOMException("IndexedDB unavailable", "InvalidStateError");
+      },
+    });
+  });
+  await page.goto("/");
+  await expect(activeAlerts(page)).toHaveCount(1);
+  await page.getByRole("button", { name: "I'm safe: Ada Lovelace" }).click();
+
+  await expect(page.locator("[data-safety-summary]")).toContainText(
+    "Could not save this safety check-in",
+  );
+  await expect(page.locator("[data-person-safety]")).toBeHidden();
+  await expect(
+    page.getByRole("button", { name: "I'm safe: Ada Lovelace" }),
+  ).toBeVisible();
+  expect(
+    await page.evaluate(() =>
+      JSON.parse(localStorage.getItem("5-mins.locations.v1"))[0].people[0].safeAt,
+    ),
+  ).toBeNull();
 });
 
 test("delayed refresh preserves IDs and check-ins added while it is pending", async ({

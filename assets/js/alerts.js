@@ -11,6 +11,8 @@ const GDACS_ENDPOINT =
   "https://www.gdacs.org/gdacsapi/api/events/geteventlist/SEARCH";
 const EONET_ENDPOINT = "https://eonet.gsfc.nasa.gov/api/v3/events";
 const SWPC_ENDPOINT = "https://services.swpc.noaa.gov/products/alerts.json";
+const NOAA_SOURCE_NAME = "NOAA Space Weather Prediction Center";
+let noaaFetchCompletionOrder = 0;
 
 const SEVERITY_ORDER = ["Extreme", "Severe", "Moderate", "Minor", "Unknown"];
 
@@ -731,7 +733,7 @@ export async function fetchAlerts(
       map: mapNaturalEvents,
     },
     {
-      name: "NOAA Space Weather Prediction Center",
+      name: NOAA_SOURCE_NAME,
       url: SWPC_ENDPOINT,
       map: mapSpaceWeatherAlerts,
     },
@@ -741,11 +743,19 @@ export async function fetchAlerts(
     sources.map(async (source) => {
       try {
         const payload = await fetchJson(source.url, fetchImpl);
-        return { alerts: source.map(payload, context), error: null };
+        const noaaCompletionOrder =
+          source.name === NOAA_SOURCE_NAME ? ++noaaFetchCompletionOrder : null;
+        const alerts = source.map(payload, context);
+        return {
+          alerts,
+          error: null,
+          noaaCompletionOrder,
+        };
       } catch (error) {
         return {
           alerts: [],
           error: `${source.name}: ${error.message || "request failed"}`,
+          noaaCompletionOrder: null,
         };
       }
     }),
@@ -778,7 +788,16 @@ export async function fetchAlerts(
   const missing = sources
     .filter((source, index) => results[index].error !== null)
     .map((source) => source.name);
-  return { alerts, errors, missing, failed: missing.length === sources.length };
+  const noaaCompletionOrder =
+    results.find((result) => result.noaaCompletionOrder !== null)
+      ?.noaaCompletionOrder ?? null;
+  return {
+    alerts,
+    errors,
+    missing,
+    failed: missing.length === sources.length,
+    noaaCompletionOrder,
+  };
 }
 
 /**

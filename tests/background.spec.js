@@ -25,7 +25,17 @@ test("notifies about a new alert while no page is open", async ({
     { ...miami, watch: { hazards: ["storm", "tsunami"], critical: true } },
   ]);
   await page.goto("/");
-  await expect(activeAlerts(page)).toHaveCount(1);
+  const knownAlert = activeAlerts(page);
+  await expect(knownAlert).toHaveCount(1);
+  await knownAlert.scrollIntoViewIfNeeded();
+  await expect
+    .poll(() =>
+      page.evaluate(async () => {
+        const { loadSeen } = await import("/assets/js/watch-db.js");
+        return (await loadSeen())("miami", "urn:oid:known");
+      }),
+    )
+    .toBe(0);
   await page.evaluate(() => navigator.serviceWorker.ready);
   const [worker] = context.serviceWorkers();
   expect(worker.url()).toContain("sw-background.js");
