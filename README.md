@@ -85,8 +85,10 @@ The site is published automatically from `main`.
   national preparedness site.
 - **Saved alerts offline**: when no feed can be reached, the last alerts are
   shown with the time they were loaded and a warning that they may be stale. If
-  only some feeds fail, the page names them, and their earlier alerts stay saved
-  for offline use.
+  only some feeds fail, the page names them, does not claim there are no alerts,
+  and their earlier alerts stay saved for offline use when the feed and query
+  radius can be identified. Older snapshots without a recorded radius cannot
+  be reused.
 - Alerts that reach the whole planet, such as the NOAA space weather alerts, are
   listed once under a **Worldwide** card instead of on every location, and that
   card carries no local weather. A **Show worldwide alerts** switch hides that

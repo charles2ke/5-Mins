@@ -1,0 +1,543 @@
+import { expect, test } from "@playwright/test";
+import {
+  ago,
+  gdacsEvent,
+  HOUR,
+  miami,
+  seed,
+  stub,
+} from "./alerting-helpers.js";
+
+test("refuses transitive merges when the outer reports do not match", async ({
+  page,
+}) => {
+  await page.goto("/setup.html");
+  const alerts = await page.evaluate(async () => {
+    const { mergeAlerts } = await import("/assets/js/merge.js");
+    const hour = 60 * 60 * 1000;
+    const effective = new Date(Date.now() - hour).toISOString();
+    const report = (source, id, lon) => ({
+      id,
+      source,
+      hazard: "storm",
+      severity: "Severe",
+      effective,
+      position: { lat: 0, lon },
+    });
+    return mergeAlerts([
+      report("Feed A", "a", 0),
+      report("Feed B", "b", 2.2),
+      report("Feed C", "c", 4.4),
+    ]).map(({ source, ids }) => ({ source, ids }));
+  });
+
+  expect(alerts).toHaveLength(2);
+  expect(alerts).toContainEqual({ source: "Feed A + Feed B", ids: ["a", "b"] });
+  expect(alerts).toContainEqual({ source: "Feed C", ids: ["c"] });
+});
+
+test("a recent report without updated time outlives a GDACS end for one day", async ({
+  page,
+}) => {
+  await page.goto("/setup.html");
+  const merged = await page.evaluate(async () => {
+    const { mergeAlerts } = await import("/assets/js/merge.js");
+    const { activeUntil } = await import("/assets/js/alerts.js");
+    const now = Date.now();
+    const hour = 60 * 60 * 1000;
+    const alerts = mergeAlerts([
+      {
+        id: "gdacs-event",
+        source: "GDACS global disaster alerts",
+        hazard: "storm",
+        severity: "Severe",
+        effective: new Date(now - 3 * hour).toISOString(),
+        expires: new Date(now - 2 * hour).toISOString(),
+        ongoing: false,
+        position: { lat: 25, lon: -80 },
+      },
+      {
+        id: "recent-report",
+        source: "Recent report feed",
+        hazard: "storm",
+        severity: "Unknown",
+        effective: new Date(now - hour).toISOString(),
+        ongoing: true,
+        position: { lat: 25, lon: -80 },
+      },
+    ]);
+    return {
+      alert: alerts[0],
+      activeUntil: activeUntil(alerts[0]),
+      expectedUntil: Date.parse(
+        new Date(now - hour).toISOString(),
+      ) + 24 * hour,
+    };
+  });
+
+  expect(merged.alert.source).toBe(
+    "GDACS global disaster alerts + Recent report feed",
+  );
+  expect(merged.alert.ongoing).toBeNull();
+  expect(merged.alert.expires).toBeNull();
+  expect(merged.alert.updated).not.toBeNull();
+  expect(merged.activeUntil).toBe(merged.expectedUntil);
+});
+
+test("EONET earthquakes expire 24 hours after their last report", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await stub(page, {
+    eonet: [
+      {
+        id: "EONET_quake",
+        title: "Earthquake",
+        closed: null,
+        categories: [{ id: "earthquakes", title: "Earthquakes" }],
+        geometry: [
+          {
+            date: ago(HOUR).toISOString(),
+            type: "Point",
+            coordinates: [-80.3, 25.4],
+          },
+        ],
+      },
+    ],
+  });
+  await seed(page, [miami]);
+  await page.goto("/");
+
+  await expect(page.locator("[data-alerts] [data-alert]")).toHaveCount(1);
+  await page.clock.runFor(25 * HOUR);
+  await expect(page.locator("[data-alerts] [data-alert]")).toHaveCount(0);
+  await expect(page.locator("[data-past-alerts] [data-alert]")).toHaveCount(1);
+});
+
+test("the home expiry scheduler ends a recent sighting after its 24-hour window", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await stub(page, {
+    gdacs: [
+      gdacsEvent(
+        "TC",
+        41,
+        {
+          fromdate: new Date(Date.now() - 3 * HOUR).toISOString(),
+          todate: new Date(Date.now() - 2 * HOUR).toISOString(),
+          iscurrent: "false",
+        },
+      ),
+    ],
+    eonet: [
+      {
+        id: "EONET_storm",
+        title: "Storm",
+        closed: null,
+        categories: [{ id: "severeStorms", title: "Severe storms" }],
+        geometry: [
+          {
+            date: ago(HOUR).toISOString(),
+            type: "Point",
+            coordinates: [-80.35, 25.45],
+          },
+        ],
+      },
+    ],
+  });
+  await seed(page, [miami]);
+  await page.goto("/");
+
+  await expect(page.locator("[data-alerts] [data-alert]")).toHaveCount(1);
+  await page.clock.runFor(25 * HOUR);
+  await expect(page.locator("[data-alerts] [data-alert]")).toHaveCount(0);
+  await expect(page.locator("[data-past-alerts] [data-alert]")).toHaveCount(1);
+});
+
+test("reconsiders a future source end on screen and in saved alerts", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await stub(page, {
+    gdacs: [
+      gdacsEvent("TC", 42, {
+        fromdate: ago(3 * HOUR).toISOString(),
+        todate: ago(-2 * HOUR).toISOString(),
+        iscurrent: "true",
+      }),
+    ],
+    eonet: [
+      {
+        id: "EONET_future_end",
+        title: "Storm",
+        closed: null,
+        categories: [{ id: "severeStorms", title: "Severe storms" }],
+        geometry: [
+          {
+            date: ago(HOUR).toISOString(),
+            type: "Point",
+            coordinates: [-80.35, 25.45],
+          },
+        ],
+      },
+    ],
+  });
+  await seed(page, [miami]);
+  await page.goto("/");
+  await expect(page.locator("[data-alerts] [data-alert]")).toHaveCount(1);
+
+  await page.clock.runFor(3 * HOUR);
+  await expect(page.locator("[data-alerts] [data-alert]")).toHaveCount(0);
+  await expect(page.locator("[data-past-alerts] [data-alert]")).toHaveCount(1);
+  const savedIsActive = await page.evaluate(async () => {
+    const { loadLocations } = await import("/assets/js/store.js");
+    const { loadSavedAlerts } = await import("/assets/js/alert-cache.js");
+    const { isActive } = await import("/assets/js/alerts.js");
+    return isActive(loadSavedAlerts(loadLocations()[0]).alerts[0]);
+  });
+  expect(savedIsActive).toBe(false);
+});
+
+test("the newest qualifying open sighting determines the merged lifetime", async ({
+  page,
+}) => {
+  await page.goto("/setup.html");
+  const lifetime = await page.evaluate(async () => {
+    const { mergeAlerts } = await import("/assets/js/merge.js");
+    const { activeUntil } = await import("/assets/js/alerts.js");
+    const now = Date.now();
+    const hour = 60 * 60 * 1000;
+    const report = (source, id, updated, extra = {}) => ({
+      source,
+      id,
+      hazard: "storm",
+      severity: "Severe",
+      effective: new Date(now - 5 * hour).toISOString(),
+      updated: new Date(now - updated * hour).toISOString(),
+      position: { lat: 25, lon: -80 },
+      ...extra,
+    });
+    const [alert] = mergeAlerts([
+      report("Feed A", "a", 4, {
+        ongoing: false,
+        expires: new Date(now - 4 * hour).toISOString(),
+      }),
+      report("Feed B", "b", 3, { ongoing: true }),
+      report("Feed C", "c", 1, { ongoing: true }),
+    ]);
+    return { actual: activeUntil(alert), expected: now + 23 * hour };
+  });
+  expect(lifetime.actual).toBe(lifetime.expected);
+});
+
+test("replaces refreshed components while carrying only the failed feed", async ({
+  page,
+}) => {
+  await page.goto("/setup.html");
+  const saved = await page.evaluate(async () => {
+    const { mergeAlerts } = await import("/assets/js/merge.js");
+    const { loadSavedAlerts, saveAlerts } = await import(
+      "/assets/js/alert-cache.js"
+    );
+    const location = {
+      id: "cache-test",
+      lat: 25,
+      lon: -80,
+    };
+    const now = Date.now();
+    const hour = 60 * 60 * 1000;
+    const effective = new Date(now - 3 * hour).toISOString();
+    const gdacs = (headline, updated) => ({
+      id: "gdacs-fire",
+      source: "GDACS global disaster alerts",
+      hazard: "wildfire",
+      severity: "Severe",
+      headline,
+      effective,
+      updated: new Date(updated).toISOString(),
+      position: { lat: 25, lon: -80 },
+      url: "https://www.gdacs.org/",
+    });
+    const eonet = {
+      id: "eonet-fire",
+      source: "NASA EONET natural events",
+      hazard: "wildfire",
+      severity: "Unknown",
+      headline: "cached EONET component",
+      effective,
+      updated: new Date(now - 2 * hour).toISOString(),
+      ongoing: true,
+      position: { lat: 25, lon: -80 },
+      url: "https://eonet.gsfc.nasa.gov/",
+    };
+    const asOf = new Date(now - hour).toISOString();
+    saveAlerts(
+      location,
+      { alerts: mergeAlerts([gdacs("old GDACS component", now - 2 * hour), eonet]), asOf },
+      [location],
+    );
+    saveAlerts(
+      location,
+      {
+        alerts: mergeAlerts([gdacs("new GDACS component", now)]),
+        asOf: new Date(now).toISOString(),
+        missing: ["NASA EONET natural events"],
+      },
+      [location],
+    );
+    const result = loadSavedAlerts(location);
+    return {
+      source: result.alerts[0].source,
+      headlines: result.alerts[0].components.map(({ headline }) => headline),
+      asOf: result.asOf,
+      expectedAsOf: asOf,
+    };
+  });
+
+  expect(saved.source).toBe(
+    "GDACS global disaster alerts + NASA EONET natural events",
+  );
+  expect(saved.headlines).toEqual([
+    "new GDACS component",
+    "cached EONET component",
+  ]);
+  expect(saved.asOf).toBe(saved.expectedAsOf);
+});
+
+test("drops ambiguous legacy merged cards but keeps a known single-feed card", async ({
+  page,
+}) => {
+  await page.goto("/setup.html");
+  const result = await page.evaluate(async () => {
+    const { mergeAlerts } = await import("/assets/js/merge.js");
+    const { loadSavedAlerts, saveAlerts } = await import(
+      "/assets/js/alert-cache.js"
+    );
+    const storageKey = "5-mins.alerts.v1";
+    const now = Date.now();
+    const effective = new Date(now - 3 * 60 * 60 * 1000).toISOString();
+    const asOf = new Date(now - 60 * 60 * 1000).toISOString();
+    const mixedLocation = { id: "legacy-mixed", lat: 25, lon: -80 };
+    const mixed = {
+      id: "gdacs-fire",
+      ids: ["gdacs-fire", "eonet-fire"],
+      source: "GDACS global disaster alerts + NASA EONET natural events",
+      sources: [
+        { name: "GDACS global disaster alerts", url: "https://www.gdacs.org/" },
+        { name: "NASA EONET natural events", url: "https://eonet.gsfc.nasa.gov/" },
+      ],
+      hazard: "wildfire",
+      severity: "Severe",
+      headline: "legacy mixed card",
+      effective,
+      ongoing: true,
+      position: { lat: 25, lon: -80 },
+    };
+    const singleLocation = { id: "legacy-single", lat: 25, lon: -80 };
+    const single = {
+      id: "eonet-fire",
+      ids: ["eonet-fire"],
+      source: "NASA EONET natural events",
+      sources: [
+        { name: "NASA EONET natural events", url: "https://eonet.gsfc.nasa.gov/" },
+      ],
+      hazard: "wildfire",
+      severity: "Unknown",
+      headline: "legacy EONET card",
+      effective,
+      ongoing: true,
+      position: { lat: 25, lon: -80 },
+    };
+    localStorage.setItem(
+      storageKey,
+      JSON.stringify({
+        [mixedLocation.id]: {
+          alerts: [mixed],
+          asOf,
+          missing: [],
+          lat: mixedLocation.lat,
+          lon: mixedLocation.lon,
+          radiusKm: null,
+        },
+        [singleLocation.id]: {
+          alerts: [single],
+          asOf,
+          missing: [],
+          lat: singleLocation.lat,
+          lon: singleLocation.lon,
+          radiusKm: null,
+        },
+      }),
+    );
+    saveAlerts(
+      mixedLocation,
+      {
+        alerts: mergeAlerts([
+          {
+            id: "gdacs-fire",
+            source: "GDACS global disaster alerts",
+            hazard: "wildfire",
+            severity: "Severe",
+            headline: "fresh GDACS component",
+            effective,
+            position: { lat: 25, lon: -80 },
+          },
+        ]),
+        asOf: new Date(now).toISOString(),
+        missing: ["NASA EONET natural events"],
+      },
+      [mixedLocation, singleLocation],
+    );
+
+    saveAlerts(
+      singleLocation,
+      {
+        alerts: [],
+        asOf: new Date(now).toISOString(),
+        missing: ["NASA EONET natural events"],
+      },
+      [mixedLocation, singleLocation],
+    );
+
+    const mixedSaved = loadSavedAlerts(mixedLocation);
+    const singleSaved = loadSavedAlerts(singleLocation);
+    return {
+      mixedHeadlines: mixedSaved.alerts.map(({ headline }) => headline),
+      mixedMissing: mixedSaved.missing,
+      singleHeadlines: singleSaved.alerts.map(({ headline }) => headline),
+      singleMissing: singleSaved.missing,
+    };
+  });
+
+  expect(result.mixedHeadlines).toEqual(["fresh GDACS component"]);
+  expect(result.mixedMissing).toEqual(["NASA EONET natural events"]);
+  expect(result.singleHeadlines).toEqual(["legacy EONET card"]);
+  expect(result.singleMissing).toEqual([]);
+});
+
+test("saved cache identity includes the location radius", async ({ page }) => {
+  await page.goto("/setup.html");
+  const loaded = await page.evaluate(async () => {
+    const { loadSavedAlerts, saveAlerts } = await import(
+      "/assets/js/alert-cache.js"
+    );
+    const location = {
+      id: "cache-test",
+      lat: 25,
+      lon: -80,
+      watch: { radiusKm: 500 },
+    };
+    saveAlerts(
+      location,
+      { alerts: [], asOf: new Date().toISOString() },
+      [location],
+    );
+    return loadSavedAlerts({ ...location, watch: { radiusKm: 700 } });
+  });
+
+  expect(loaded).toBeNull();
+});
+
+test("rejects cache entries from before radius identity was recorded", async ({
+  page,
+}) => {
+  await page.goto("/setup.html");
+  const loaded = await page.evaluate(async () => {
+    const { loadSavedAlerts } = await import("/assets/js/alert-cache.js");
+    localStorage.setItem(
+      "5-mins.alerts.v1",
+      JSON.stringify({
+        legacy: {
+          alerts: [],
+          asOf: new Date().toISOString(),
+          missing: [],
+          lat: 25,
+          lon: -80,
+        },
+      }),
+    );
+    return loadSavedAlerts({ id: "legacy", lat: 25, lon: -80 });
+  });
+
+  expect(loaded).toBeNull();
+});
+
+test("cache age includes prior coverage even when a successful feed was empty", async ({
+  page,
+}) => {
+  await page.goto("/setup.html");
+  const saved = await page.evaluate(async () => {
+    const { loadSavedAlerts, saveAlerts } = await import(
+      "/assets/js/alert-cache.js"
+    );
+    const location = { id: "cache-test", lat: 25, lon: -80 };
+    const now = Date.now();
+    const oldAsOf = new Date(now - 24 * 60 * 60 * 1000).toISOString();
+    const newAsOf = new Date(now).toISOString();
+    saveAlerts(
+      location,
+      {
+        alerts: [
+          {
+            id: "weather-warning",
+            ids: ["weather-warning"],
+            source: "US National Weather Service",
+            sources: [{ name: "US National Weather Service", url: "" }],
+          },
+        ],
+        asOf: oldAsOf,
+      },
+      [location],
+    );
+    saveAlerts(
+      location,
+      {
+        alerts: [],
+        asOf: newAsOf,
+        missing: ["NASA EONET natural events"],
+      },
+      [location],
+    );
+    return { ...loadSavedAlerts(location), oldAsOf };
+  });
+
+  expect(saved.alerts).toEqual([]);
+  expect(saved.asOf).toBe(saved.oldAsOf);
+});
+
+test("cache age resets when the failed feed was already uncovered", async ({
+  page,
+}) => {
+  await page.goto("/setup.html");
+  const saved = await page.evaluate(async () => {
+    const { loadSavedAlerts, saveAlerts } = await import(
+      "/assets/js/alert-cache.js"
+    );
+    const location = { id: "cache-test", lat: 25, lon: -80 };
+    const now = Date.now();
+    const oldAsOf = new Date(now - 24 * 60 * 60 * 1000).toISOString();
+    const newAsOf = new Date(now).toISOString();
+    saveAlerts(
+      location,
+      {
+        alerts: [],
+        asOf: oldAsOf,
+        missing: ["NASA EONET natural events"],
+      },
+      [location],
+    );
+    saveAlerts(
+      location,
+      {
+        alerts: [],
+        asOf: newAsOf,
+        missing: ["NASA EONET natural events"],
+      },
+      [location],
+    );
+    return { ...loadSavedAlerts(location), oldAsOf };
+  });
+
+  expect(saved.asOf).not.toBe(saved.oldAsOf);
+});

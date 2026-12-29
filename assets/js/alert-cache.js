@@ -1,4 +1,5 @@
 import { severityRank } from "./alerts.js";
+import { mergeAlerts, refreshMergedAlert } from "./merge.js";
 
 /**
  * The alerts of the last successful refresh, kept so an offline reader sees
@@ -31,8 +32,12 @@ export function loadSavedAlerts(location, storage = globalThis.localStorage) {
   const age = Date.now() - Date.parse(entry?.asOf);
   if (!Array.isArray(entry?.alerts) || !(age <= MAX_AGE_MS)) return null;
   if (entry.lat !== location.lat || entry.lon !== location.lon) return null;
+  if (!Object.hasOwn(entry ?? {}, "radiusKm")) return null;
+  if (entry.radiusKm !== (location.watch?.radiusKm ?? null)) {
+    return null;
+  }
   return {
-    alerts: entry.alerts,
+    alerts: entry.alerts.map((alert) => refreshMergedAlert(alert)),
     asOf: entry.asOf,
     missing: Array.isArray(entry.missing) ? entry.missing : [],
   };
@@ -57,21 +62,51 @@ export function saveAlerts(
     .filter(({ id }) => Object.hasOwn(previous, id))
     .map(({ id }) => [id, previous[id]]);
   const earlier = missing.length > 0 ? loadSavedAlerts(location, storage) : null;
-  const carried = (earlier?.alerts ?? []).filter((alert) =>
-    alert.sources?.some(({ name }) => missing.includes(name)),
+  const carried = (earlier?.alerts ?? []).flatMap((alert) =>
+    Array.isArray(alert.components)
+      ? alert.components.filter((component) => missing.includes(component.source))
+      : [],
   );
-  const carriedIds = new Set(carried.flatMap((alert) => alert.ids));
+  const legacyCarried = [];
+  const ambiguousMissing = new Set();
+  for (const alert of earlier?.alerts ?? []) {
+    if (Array.isArray(alert.components)) continue;
+    const listedSources = Array.isArray(alert.sources)
+      ? alert.sources.map((source) => source?.name).filter(Boolean)
+      : [];
+    const sources = [
+      ...new Set(
+        listedSources.length > 0
+          ? listedSources
+          : typeof alert.source === "string"
+            ? alert.source.split(" + ").filter(Boolean)
+            : [],
+      ),
+    ];
+    const affected = sources.filter((name) => missing.includes(name));
+    if (affected.length === 0) continue;
+    if (sources.length === 1) legacyCarried.push(alert);
+    else affected.forEach((name) => ambiguousMissing.add(name));
+  }
+  const currentComponents = alerts.flatMap((alert) =>
+    Array.isArray(alert.components) ? alert.components : [alert],
+  );
+  const missingFromCache = earlier
+    ? missing.filter(
+        (name) => earlier.missing.includes(name) || ambiguousMissing.has(name),
+      )
+    : missing;
+  const hasStaleCoverage =
+    earlier && missing.some((name) => !earlier.missing.includes(name));
   const entry = {
     alerts: [
-      ...carried,
-      ...alerts.filter((alert) => !alert.ids.some((id) => carriedIds.has(id))),
+      ...mergeAlerts([...currentComponents, ...carried, ...legacyCarried]),
     ].sort((a, b) => severityRank(a.severity) - severityRank(b.severity)),
-    asOf: earlier?.asOf ?? asOf,
-    missing: earlier
-      ? missing.filter((name) => earlier.missing.includes(name))
-      : missing,
+    asOf: hasStaleCoverage ? earlier.asOf : asOf,
+    missing: missingFromCache,
     lat: location.lat,
     lon: location.lon,
+    radiusKm: location.watch?.radiusKm ?? null,
   };
   try {
     storage.setItem(

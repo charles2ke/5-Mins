@@ -339,6 +339,127 @@ test("limits a location by radius, severity and hazard, and keeps it", async ({
   );
 });
 
+test("does not let an older alert refresh replace same-ID setup results", async ({
+  page,
+}) => {
+  await stub(page, {
+    weather: [weatherAlert("old", { headline: "Old alert refresh" })],
+  });
+  await seed(page, [miami]);
+  await page.goto("/");
+  await expect(activeAlerts(page)).toContainText("Old alert refresh");
+
+  let releaseOld;
+  const oldHeld = new Promise((resolve) => {
+    releaseOld = resolve;
+  });
+  let weatherCalls = 0;
+  let oldFulfilled = false;
+  await page.route("https://api.weather.gov/**", async (route) => {
+    weatherCalls += 1;
+    if (weatherCalls === 1) {
+      await oldHeld;
+      await route.fulfill({
+        headers: { "x-refresh-order": "old" },
+        json: {
+          features: [weatherAlert("old", { headline: "Old alert refresh" })],
+        },
+      });
+      oldFulfilled = true;
+      return;
+    }
+    await route.fulfill({
+      headers: { "x-refresh-order": "new" },
+      json: {
+        features: [weatherAlert("new", { headline: "New setup refresh" })],
+      },
+    });
+  });
+
+  await page.getByRole("button", { name: "Refresh alerts" }).click();
+  await expect(page.getByRole("button", { name: "Refreshing\u2026" })).toBeDisabled();
+  const oldResponse = page.waitForResponse(
+    (response) =>
+      response.url().startsWith("https://api.weather.gov/") &&
+      response.headers()["x-refresh-order"] === "old",
+  );
+
+  const changed = {
+    ...miami,
+    lat: 26.1,
+    lon: -80.4,
+    watch: { radiusKm: 250, minSeverity: "", hazards: [], critical: false },
+  };
+  await page.evaluate((location) => {
+    const value = JSON.stringify([location]);
+    localStorage.setItem("5-mins.locations.v1", value);
+    window.dispatchEvent(
+      new StorageEvent("storage", {
+        key: "5-mins.locations.v1",
+        newValue: value,
+      }),
+    );
+  }, changed);
+
+  await expect(activeAlerts(page)).toContainText("New setup refresh");
+  await expect(activeAlerts(page)).not.toContainText("Old alert refresh");
+  await expect(page.getByRole("button", { name: "Refresh alerts" })).toBeEnabled();
+
+  const newCache = await page.evaluate(() => {
+    const saved = JSON.parse(localStorage.getItem("5-mins.alerts.v1"));
+    const location = JSON.parse(localStorage.getItem("5-mins.locations.v1"))[0];
+    return { entry: saved.miami, location };
+  });
+  expect(newCache.entry.lat).toBe(26.1);
+  expect(newCache.entry.lon).toBe(-80.4);
+  expect(newCache.entry.radiusKm).toBe(250);
+  expect(newCache.entry.alerts[0].headline).toContain("New setup refresh");
+  expect(newCache.location.alertIds).toContain("urn:oid:new");
+  expect(newCache.location.alertIds).not.toContain("urn:oid:old");
+
+  releaseOld();
+  await expect.poll(() => oldFulfilled).toBe(true);
+  const oldResponseResult = await oldResponse;
+  await oldResponseResult.finished();
+  await expect
+    .poll(
+      () =>
+        page.evaluate(() => {
+          const saved = JSON.parse(localStorage.getItem("5-mins.alerts.v1"));
+          const locations = JSON.parse(
+            localStorage.getItem("5-mins.locations.v1"),
+          );
+          return (
+            saved?.miami?.lat === 26.1 &&
+            saved?.miami?.lon === -80.4 &&
+            saved?.miami?.radiusKm === 250 &&
+            saved?.miami?.alerts?.[0]?.headline?.includes(
+              "New setup refresh",
+            ) &&
+            locations?.[0]?.alertIds?.includes("urn:oid:new") &&
+            !locations?.[0]?.alertIds?.includes("urn:oid:old")
+          );
+        }),
+      { timeout: 2000 },
+    )
+    .toBe(true);
+  await expect(activeAlerts(page)).toContainText("New setup refresh");
+  await expect(activeAlerts(page)).not.toContainText("Old alert refresh");
+  await expect(page.getByRole("button", { name: "Refresh alerts" })).toBeEnabled();
+
+  const cacheAfterOld = await page.evaluate(() => {
+    const saved = JSON.parse(localStorage.getItem("5-mins.alerts.v1"));
+    const location = JSON.parse(localStorage.getItem("5-mins.locations.v1"))[0];
+    return { entry: saved.miami, location };
+  });
+  expect(cacheAfterOld.entry.lat).toBe(26.1);
+  expect(cacheAfterOld.entry.lon).toBe(-80.4);
+  expect(cacheAfterOld.entry.radiusKm).toBe(250);
+  expect(cacheAfterOld.entry.alerts[0].headline).toContain("New setup refresh");
+  expect(cacheAfterOld.location.alertIds).toContain("urn:oid:new");
+  expect(cacheAfterOld.location.alertIds).not.toContain("urn:oid:old");
+});
+
 /* ------------------------------------------------------- export and import */
 
 test("moves everything to a fresh browser with a file", async ({
@@ -519,6 +640,29 @@ test("names the feeds that are missing from the saved alerts", async ({ page }) 
   await page.getByRole("button", { name: "Refresh alerts" }).click();
   await expect(page.locator("[data-alert-status]")).toContainText(
     "Missing from the saved alerts, so there may be more: US National Weather Service.",
+  );
+});
+
+test("does not claim there are no alerts when only space weather answers", async ({
+  page,
+}) => {
+  await stub(page);
+  await page.route(
+    /^https:\/\/(api\.weather\.gov|earthquake\.usgs\.gov|www\.gdacs\.org|eonet\.gsfc\.nasa\.gov)\//,
+    (route) => route.abort(),
+  );
+  await seed(page, [miami]);
+  await page.goto("/");
+
+  const status = page.locator("[data-alert-status]");
+  await expect(status).toContainText(
+    "No alerts from the feeds that answered. This does not mean there are none.",
+  );
+  await expect(status).not.toContainText("No alerts in the last");
+  await expect(page.locator("#map-summary")).toContainText("alerts may be missing");
+  await expect(page.locator(".map-marker")).toHaveAttribute(
+    "aria-label",
+    /some feeds unavailable$/,
   );
 });
 

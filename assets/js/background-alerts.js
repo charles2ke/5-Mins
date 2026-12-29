@@ -4,6 +4,8 @@
  * on the home page.
  */
 import { CHECK_TAG } from "./background.js";
+import { loadLocations, STORAGE_KEY } from "./store.js";
+import { savePlaces } from "./watch-db.js";
 
 /** How often to ask for a check; the browser decides, usually far less often. */
 const MIN_INTERVAL_MS = 60 * 60 * 1000;
@@ -15,6 +17,10 @@ const MESSAGES = {
     "Notifications are blocked for 5-Mins, so nothing warns you while it is closed. Allow them in the browser or system settings, then come back here.",
   "needs-install":
     "Not on yet: this browser only checks in the background for installed apps that are used regularly. Install 5-Mins, open it from your apps and turn this on again.",
+  "storage-error":
+    "Could not update the watch list for background alerts. Existing background-alert settings are unchanged and may still use an older saved list. Check site storage and try again.",
+  "storage-error-on":
+    "Could not update the watch list for background alerts. Background alerts remain on and may use an older saved list. Check site storage and try again.",
   off: "Off. You are only warned while the page is open.",
   on: "On. The browser checks from time to time, sometimes only once or twice a day, so an alert can arrive hours late or not at all.",
 };
@@ -30,6 +36,22 @@ export function supportsBackgroundAlerts() {
     "PeriodicSyncManager" in globalThis &&
     "indexedDB" in globalThis
   );
+}
+
+function locationsForBackground() {
+  const raw = globalThis.localStorage.getItem(STORAGE_KEY);
+  if (raw !== null) {
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      throw new Error("The saved watch list is not valid JSON.");
+    }
+    if (!Array.isArray(parsed)) {
+      throw new Error("The saved watch list is not a list.");
+    }
+  }
+  return loadLocations({ getItem: () => raw });
 }
 
 async function backgroundPermission() {
@@ -61,6 +83,13 @@ export async function enableBackgroundAlerts() {
   if (permission === "denied") return "blocked";
   if (permission !== "granted") return "off";
   try {
+    await savePlaces(locationsForBackground());
+  } catch {
+    return (await backgroundState().catch(() => null)) === "on"
+      ? "storage-error-on"
+      : "storage-error";
+  }
+  try {
     const registration = await navigator.serviceWorker.ready;
     await registration.periodicSync.register(CHECK_TAG, {
       minInterval: MIN_INTERVAL_MS,
@@ -87,7 +116,10 @@ function show(state) {
   }
   if (toggle) {
     toggle.hidden = state === "unsupported";
-    toggle.setAttribute("aria-checked", String(state === "on"));
+    toggle.setAttribute(
+      "aria-checked",
+      String(state === "on" || state === "storage-error-on"),
+    );
   }
 }
 

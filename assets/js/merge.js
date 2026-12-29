@@ -56,39 +56,75 @@ function matchScore(a, b) {
  */
 function outlivesEnd(alert, group, now) {
   if (activeUntil(alert) !== Number.POSITIVE_INFINITY) return true;
-  const ends = group
-    .filter((other) => activeUntil(other) <= now)
-    .filter((other) => other.ongoing === false || other.expires)
+  const ends = endedReports(group, now)
     .map((other) => timeValue(other.expires ?? other.updated ?? other.effective));
-  const seen = timeValue(alert.updated);
+  const updated = timeValue(alert.updated);
+  const seen =
+    updated === Number.NEGATIVE_INFINITY
+      ? timeValue(alert.effective)
+      : updated;
   return ends.every((end) => seen > end && seen > now - DAY);
 }
 
-function combine(group) {
+function endedReports(group, now) {
+  return group
+    .filter((other) => activeUntil(other) <= now)
+    .filter((other) => other.ongoing === false || other.expires);
+}
+
+function combine(group, now = Date.now()) {
   const [first] = group;
   const worst = group.reduce((found, alert) =>
     severityRank(alert.severity) < severityRank(found.severity) ? alert : found,
   );
-  // While one source still reports the event as active, it is active.
-  const now = Date.now();
+  // An old open report cannot overrule an end unless its last sighting is recent.
+  const hasEnd = endedReports(group, now).length > 0;
+  const until = (alert) =>
+    hasEnd && activeUntil(alert) === Number.POSITIVE_INFINITY
+      ? timeValue(alert.updated ?? alert.effective) + DAY
+      : activeUntil(alert);
   const latest = group
     .filter((alert) => outlivesEnd(alert, group, now))
     .reduce((found, alert) =>
-      activeUntil(alert) > activeUntil(found) ? alert : found,
+      until(alert) > until(found) ? alert : found,
     );
+  const cappedOpen =
+    activeUntil(latest) === Number.POSITIVE_INFINITY &&
+    hasEnd;
   const { sameAs, ...merged } = first;
   return {
     ...merged,
+    components: group.flatMap((alert) => alert.components ?? [alert]),
     ids: [...new Set(group.flatMap((alert) => alert.ids ?? [alert.id]))],
     source: group.map((alert) => alert.source).join(" + "),
     sources: group.map((alert) => ({ name: alert.source, url: alert.url })),
     severity: worst.severity,
     effective:
       group.map((alert) => alert.effective).filter(Boolean).sort()[0] ?? null,
-    updated: latest.updated ?? null,
+    updated: latest.updated ?? latest.effective ?? null,
     expires: latest.expires ?? null,
-    ongoing: latest.ongoing ?? null,
+    ongoing: cappedOpen ? null : latest.ongoing ?? null,
   };
+}
+
+/** Re-evaluates the lifecycle of a merged alert using its saved reports. */
+export function refreshMergedAlert(alert, now = Date.now()) {
+  return Array.isArray(alert.components) && alert.components.length > 0
+    ? combine(alert.components, now)
+    : alert;
+}
+
+/** The next time a component can change the merged alert's lifecycle. */
+export function nextAlertTransition(alert, now = Date.now()) {
+  const components = alert.components ?? [alert];
+  const candidates = [activeUntil(alert)];
+  for (const component of components) {
+    candidates.push(activeUntil(component));
+    if (activeUntil(component) === Number.POSITIVE_INFINITY) {
+      candidates.push(timeValue(component.updated ?? component.effective) + DAY);
+    }
+  }
+  return Math.min(...candidates.filter((time) => time > now));
 }
 
 /**
@@ -114,11 +150,12 @@ export function mergeAlerts(alerts) {
     if (into === from) continue;
     const sources = new Set(into.map((alert) => alert.source));
     if (from.some((alert) => sources.has(alert.source))) continue;
+    if (into.some((a) => from.some((b) => !matchScore(a, b)))) continue;
     // Kept in feed order, so the most specific feed names the event.
     const joined = [...into, ...from].sort(
       (a, b) => alerts.indexOf(a) - alerts.indexOf(b),
     );
     for (const alert of joined) groups[alerts.indexOf(alert)] = joined;
   }
-  return [...new Set(groups)].map(combine);
+  return [...new Set(groups)].map((group) => combine(group));
 }

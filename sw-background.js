@@ -18,12 +18,20 @@ self.addEventListener("notificationclick", (event) => {
     self.clients
       .matchAll({ type: "window", includeUncontrolled: true })
       .then(async (clients) => {
-        const home = new URL("./", self.registration.scope).href;
-        const [client] = clients;
+        const scope = new URL(self.registration.scope);
+        const home = new URL("./", scope).href;
+        const [client] = clients.filter((candidate) => {
+          const url = new URL(candidate.url);
+          return (
+            url.origin === scope.origin &&
+            url.pathname.startsWith(scope.pathname)
+          );
+        });
         if (!client) return self.clients.openWindow(home);
+        const focused = (await client.focus().catch(() => null)) ?? client;
         // Reloads the alerts, which the open page may have fetched hours ago.
-        await client.navigate(home).catch(() => {});
-        return client.focus();
+        await focused.navigate(home).catch(() => {});
+        return focused;
       }),
   );
 });

@@ -770,6 +770,49 @@ test("refreshes every alert on demand", async ({ page }) => {
   await expect(page.locator("[data-alert]")).toHaveCount(4);
 });
 
+test("an older refresh cannot finish after locations are removed", async ({
+  page,
+}) => {
+  await seed(page, [miami]);
+  await page.goto("/");
+  await expect(page.locator("#refresh-status")).toHaveText(/^Updated /);
+
+  let release;
+  const held = new Promise((resolve) => {
+    release = resolve;
+  });
+  await page.route("https://api.open-meteo.com/**", async (route) => {
+    await held;
+    await route.fulfill({ json: buildWeather() });
+  });
+
+  await page.getByRole("button", { name: "Refresh alerts" }).click();
+  await expect(page.getByRole("button", { name: "Refreshing\u2026" })).toBeDisabled();
+
+  await page.evaluate(() => {
+    localStorage.setItem("5-mins.locations.v1", "[]");
+    window.dispatchEvent(
+      new StorageEvent("storage", {
+        key: "5-mins.locations.v1",
+        newValue: "[]",
+      }),
+    );
+  });
+
+  await expect(page.locator("#empty-state")).toBeVisible();
+  await expect(page.locator("#refresh-status")).toHaveText("");
+  await expect(
+    page.getByRole("button", { name: "Refresh alerts" }),
+  ).toBeDisabled();
+
+  release();
+  await expect(page.locator("#empty-state")).toBeVisible();
+  await expect(page.locator("#refresh-status")).toHaveText("");
+  await expect(
+    page.getByRole("button", { name: "Refresh alerts" }),
+  ).toBeDisabled();
+});
+
 test("says when the alerts on screen were last updated", async ({ page }) => {
   await seed(page, [miami]);
   await page.goto("/");

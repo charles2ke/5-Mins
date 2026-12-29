@@ -472,6 +472,7 @@ function mapNaturalEvents(payload, { lat, lon, radiusKm }) {
       .filter(Boolean)
       .sort();
     const category = Array.isArray(event?.categories) ? event.categories[0] : null;
+    const hazard = hazardFromEonet(category);
     const reporters = Array.isArray(event?.sources) ? event.sources : [];
     return [
       {
@@ -480,13 +481,13 @@ function mapNaturalEvents(payload, { lat, lon, radiusKm }) {
         severity: "Unknown",
         source: "NASA EONET natural events",
         event: category?.title || "Natural event",
-        hazard: hazardFromEonet(category),
+        hazard,
         headline: event?.title || "",
         area: event?.description || "",
         effective: dates[0] ?? null,
         updated: toIsoDate(latest.date),
         expires: toIsoDate(event?.closed),
-        ongoing: event?.closed ? false : true,
+        ongoing: event?.closed ? false : hazard === "earthquake" ? null : true,
         position,
         sameAs: gdacsReference(reporters),
         url: httpUrl(reporters[0]?.url, "https://eonet.gsfc.nasa.gov/"),

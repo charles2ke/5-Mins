@@ -12,6 +12,7 @@ import {
 import { markAlertsSeen } from "./background.js";
 import { checklistsFor, helpLinksFor, PREPARE_LINKS } from "./guidance.js";
 import { hazardLabel } from "./hazards.js";
+import { nextAlertTransition, refreshMergedAlert } from "./merge.js";
 import { describePlace, matchesFilters, placeKey, placeOptions } from "./places.js";
 import { buildWarning, shareWarning, warningLink } from "./notify.js";
 import { followOtherTabs, loadLocations, saveCheckIns } from "./store.js";
@@ -74,6 +75,9 @@ const WORLDWIDE_ID = "worldwide";
 let selectedId = null;
 /** True while a refresh of the alert and weather feeds is in flight. */
 let refreshing = false;
+/** Invalidates work from an older refresh or older setup snapshot. */
+let refreshGeneration = 0;
+let setupGeneration = 0;
 
 drawGraticule(document.querySelector("#map-graticule"));
 drawLand(document.querySelector("#map-land"));
@@ -206,6 +210,11 @@ function worldwideAlerts(shown) {
     }
   }
   return filterAlerts(alerts);
+}
+
+/** True when only some of the feeds answered the last refresh. */
+function isIncomplete(result) {
+  return result.stale === false && result.errors.length > 0;
 }
 
 /** Locations kept by the country and city filters. */
@@ -453,7 +462,7 @@ function renderMap(shown) {
           ? "alerts could not be loaded"
           : `${pluralise(alertCount, "active alert", "active alerts")}${
               result.stale ? `, as of ${formatAsOf(result.asOf)}` : ""
-            }`
+            }${isIncomplete(result) ? ", some feeds unavailable" : ""}`
     }`;
     return {
       id: location.id,
@@ -496,6 +505,9 @@ function renderSummary(shown, worldwide) {
   }
   if (shown.some((location) => resultFor(location).stale)) {
     parts.push("Not live: these are saved alerts or could not be loaded.");
+  }
+  if (shown.some((location) => isIncomplete(resultFor(location)))) {
+    parts.push("Some feeds could not be loaded, so alerts may be missing.");
   }
   if (shown.length !== locations.length) {
     parts.push(
@@ -571,7 +583,7 @@ function scheduleExpiry() {
   const next = Math.min(
     ...locations
       .flatMap((location) => resultFor(location).alerts)
-      .map(activeUntil)
+      .map((alert) => nextAlertTransition(alert, now))
       .filter((time) => time > now),
   );
   if (!Number.isFinite(next)) return;
@@ -990,7 +1002,9 @@ function renderLocation(location) {
       messages.push(
         result.stale
           ? "No alerts were saved for this location."
-          : `No alerts in the last ${ALERT_WINDOW_DAYS} days for this location.`,
+          : isIncomplete(result)
+            ? "No alerts from the feeds that answered. This does not mean there are none."
+            : `No alerts in the last ${ALERT_WINDOW_DAYS} days for this location.`,
       );
     } else {
       messages.push(
@@ -1054,6 +1068,9 @@ function renderStaleBanner() {
 }
 
 function render() {
+  for (const result of results.values()) {
+    result.alerts = result.alerts.map((alert) => refreshMergedAlert(alert));
+  }
   renderFilters();
   renderStaleBanner();
   const shown = visibleLocations();
@@ -1101,10 +1118,25 @@ function rememberShown(location, alerts) {
   });
 }
 
-async function loadAlertsFor(location) {
+function refreshIsCurrent(generation, setup) {
+  return (
+    generation === refreshGeneration &&
+    setup === setupGeneration
+  );
+}
+
+async function loadAlertsFor(location, generation, setup) {
+  if (!refreshIsCurrent(generation, setup)) return;
   results.set(location.id, { status: "loading", alerts: [], errors: [] });
   try {
-    const { alerts, errors, missing, failed } = await fetchAlerts(location);
+    // A snapshot: another tab can change the location while the feeds answer.
+    const { lat, lon, watch } = location;
+    const { alerts, errors, missing, failed } = await fetchAlerts({
+      lat,
+      lon,
+      watch: { radiusKm: watch?.radiusKm ?? null },
+    });
+    if (!refreshIsCurrent(generation, setup)) return;
     if (failed) {
       results.set(location.id, savedResult(location, errors));
       render();
@@ -1124,6 +1156,7 @@ async function loadAlertsFor(location) {
     results.set(location.id, { status: "ready", alerts, errors, stale: false, asOf });
     rememberShown(location, alerts);
   } catch (error) {
+    if (!refreshIsCurrent(generation, setup)) return;
     results.set(
       location.id,
       savedResult(location, [`Could not load alerts: ${errorMessage(error)}`]),
@@ -1132,7 +1165,8 @@ async function loadAlertsFor(location) {
   render();
 }
 
-async function loadWeatherFor(location) {
+async function loadWeatherFor(location, generation, setup) {
+  if (!refreshIsCurrent(generation, setup)) return;
   weatherResults.set(location.id, {
     status: "loading",
     weather: null,
@@ -1140,8 +1174,10 @@ async function loadWeatherFor(location) {
   });
   try {
     const weather = await fetchWeather(location);
+    if (!refreshIsCurrent(generation, setup)) return;
     weatherResults.set(location.id, { status: "ready", weather, error: null });
   } catch (error) {
+    if (!refreshIsCurrent(generation, setup)) return;
     weatherResults.set(location.id, {
       status: "error",
       weather: null,
@@ -1151,7 +1187,8 @@ async function loadWeatherFor(location) {
   render();
 }
 
-function loadAllWeather() {
+function loadAllWeather(generation, setup) {
+  if (!refreshIsCurrent(generation, setup)) return Promise.resolve();
   for (const location of locations) {
     weatherResults.set(location.id, {
       status: "loading",
@@ -1160,15 +1197,20 @@ function loadAllWeather() {
     });
   }
   render();
-  return Promise.all(locations.map(loadWeatherFor));
+  return Promise.all(
+    locations.map((location) => loadWeatherFor(location, generation, setup)),
+  );
 }
 
-function loadAllAlerts() {
+function loadAllAlerts(generation, setup) {
+  if (!refreshIsCurrent(generation, setup)) return Promise.resolve();
   for (const location of locations) {
     results.set(location.id, { status: "loading", alerts: [], errors: [] });
   }
   render();
-  return Promise.all(locations.map(loadAlertsFor));
+  return Promise.all(
+    locations.map((location) => loadAlertsFor(location, generation, setup)),
+  );
 }
 
 countryFilter.addEventListener("change", () => {
@@ -1226,8 +1268,17 @@ clearFiltersButton.addEventListener("click", () => {
  * alerts on screen are.
  */
 async function refreshEverything() {
+  refreshGeneration += 1;
+  const generation = refreshGeneration;
+  const setup = setupGeneration;
   if (locations.length === 0) {
+    refreshing = false;
+    refreshButton.disabled = true;
+    refreshButton.textContent = "Refresh alerts";
     refreshStatus.textContent = "";
+    results.clear();
+    weatherResults.clear();
+    render();
     return;
   }
   refreshing = true;
@@ -1235,7 +1286,16 @@ async function refreshEverything() {
   refreshButton.textContent = "Refreshing\u2026";
   refreshStatus.textContent = "Refreshing alerts and weather\u2026";
   try {
-    await Promise.all([loadAllAlerts(), loadAllWeather()]);
+    await Promise.all([
+      loadAllAlerts(generation, setup),
+      loadAllWeather(generation, setup),
+    ]);
+    if (
+      generation !== refreshGeneration ||
+      setup !== setupGeneration
+    ) {
+      return;
+    }
     if (locations.every((location) => resultFor(location).stale)) {
       refreshStatus.textContent = "Not updated: no alert feed could be reached";
       return;
@@ -1246,11 +1306,15 @@ async function refreshEverything() {
     time.textContent = updatedAt.toLocaleTimeString();
     refreshStatus.replaceChildren("Updated ", time);
   } catch {
-    refreshStatus.textContent = "Refresh failed";
+    if (generation === refreshGeneration && setup === setupGeneration) {
+      refreshStatus.textContent = "Refresh failed";
+    }
   } finally {
-    refreshing = false;
-    refreshButton.disabled = false;
-    refreshButton.textContent = "Refresh alerts";
+    if (generation === refreshGeneration && setup === setupGeneration) {
+      refreshing = false;
+      refreshButton.disabled = locations.length === 0;
+      refreshButton.textContent = "Refresh alerts";
+    }
   }
 }
 
@@ -1267,7 +1331,10 @@ setInterval(updateCountdowns, 30_000);
 followOtherTabs(
   () => locations,
   (setupChanged) => {
-    if (setupChanged) refreshEverything();
+    if (setupChanged) {
+      setupGeneration += 1;
+      refreshEverything();
+    }
     // Also after a removal, which can leave nothing to refresh.
     render();
   },
