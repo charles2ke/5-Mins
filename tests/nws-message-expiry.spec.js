@@ -74,3 +74,24 @@ test("does not mark a message stale without a valid expiration", async ({ page }
   await expect(activeAlerts(page)).toHaveCount(1);
   await expect(activeAlerts(page).locator("[data-message-stale]")).toBeHidden();
 });
+
+test("flags expired NWS message text in shared warnings", async ({ page }) => {
+  await page.clock.install();
+  await stub(page, {
+    weather: [weatherAlert("shared", {
+      expires: ago(-10 * MINUTE).toISOString(),
+      ends: ago(-HOUR).toISOString(),
+    })],
+  });
+  await seed(page, [
+    { ...miami, people: [{ id: "p1", name: "Ana", contact: "ana@example.com" }] },
+  ]);
+  await page.goto("/");
+
+  const email = page.locator("[data-warn-email]");
+  await expect(email).toHaveAttribute("href", /^mailto:/);
+  const body = async () => decodeURIComponent(await email.getAttribute("href"));
+  expect(await body()).not.toContain("message has expired");
+  await page.clock.runFor(11 * MINUTE);
+  await expect.poll(body).toContain("message has expired and may be out of date");
+});

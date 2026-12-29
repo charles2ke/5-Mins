@@ -49,7 +49,12 @@ async function checkPlace(place, seenRank, registration) {
       await registration.showNotification(
         `${alert.severity}: ${alert.event} — ${place.name}`,
         {
-          body: [alert.headline, `Source: ${alert.source}`]
+          body: [
+            alert.headline,
+            Date.parse(alert.messageExpires) <= Date.now() &&
+              "This message has expired and may be out of date.",
+            `Source: ${alert.source}`,
+          ]
             .filter(Boolean)
             .join("\n"),
           // One per alert: a shared tag would let a later, milder alert replace

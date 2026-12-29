@@ -50,6 +50,9 @@ function describeAlert(alert) {
   if (alert.headline && alert.headline !== alert.event) {
     parts.push(alert.headline);
   }
+  if (Date.parse(alert.messageExpires) <= Date.now()) {
+    parts.push("This message has expired and may be out of date");
+  }
   const until = formatWhen(alert.expires);
   if (until) {
     parts.push(`Until ${until}`);
