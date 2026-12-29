@@ -40,6 +40,7 @@ const importFileButton = document.querySelector("#import-file");
 const importInput = document.querySelector("#import-input");
 const transferStatus = document.querySelector("#transfer-status");
 const transferError = document.querySelector("#transfer-error");
+const backgroundSyncWarning = document.querySelector("#background-sync-warning");
 const shareExport = document.querySelector("#share-export");
 const exportUrl = document.querySelector("#export-url");
 const qrCode = document.querySelector("#qr-code");
@@ -54,6 +55,11 @@ const importCancel = document.querySelector("#import-cancel");
 let locations = loadLocations();
 /** Locations read from a file or link, waiting for the reader to confirm. */
 let pendingImport = null;
+let backgroundSyncSaveGeneration = 0;
+let backgroundSyncSaveQueue = Promise.resolve();
+const BACKGROUND_SYNC_PENDING_KEY = "5-mins.background-sync-pending.v1";
+const BACKGROUND_SYNC_WARNING =
+  "The locations were saved, but the background-alert watch list could not be updated. Check browser storage; a later save will retry.";
 
 function showError(element, message) {
   element.textContent = message;
@@ -65,13 +71,100 @@ function clearError(element) {
   element.hidden = true;
 }
 
+function readBackgroundSyncPending() {
+  try {
+    return globalThis.localStorage.getItem(BACKGROUND_SYNC_PENDING_KEY);
+  } catch {
+    return undefined;
+  }
+}
+
+function showBackgroundSyncWarning(message = BACKGROUND_SYNC_WARNING) {
+  backgroundSyncWarning.textContent = message;
+  backgroundSyncWarning.hidden = false;
+}
+
+function clearBackgroundSyncWarning() {
+  backgroundSyncWarning.textContent = "";
+  backgroundSyncWarning.hidden = true;
+}
+
+function syncBackgroundSyncWarning() {
+  const pending = readBackgroundSyncPending();
+  if (pending === null) {
+    clearBackgroundSyncWarning();
+  } else if (pending === undefined) {
+    showBackgroundSyncWarning(
+      "The background-alert watch list may be out of date; browser storage is unavailable, so its status cannot be verified.",
+    );
+  } else {
+    showBackgroundSyncWarning();
+  }
+}
+
+function createBackgroundSyncToken() {
+  return globalThis.crypto?.randomUUID?.() ??
+    `sync-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+function backgroundPlacesSnapshot() {
+  return locations.map(({ id, name, lat, lon, watch }) => ({
+    id,
+    name,
+    lat,
+    lon,
+    watch: { ...watch, hazards: [...watch.hazards] },
+  }));
+}
+
 function persist() {
   saveLocations(locations);
   // A link or QR code on screen would no longer match what is stored.
   hideShare();
-  savePlaces(locations).catch(() => {
-    // Without IndexedDB there is no background check to prepare.
-  });
+  const generation = ++backgroundSyncSaveGeneration;
+  const snapshot = backgroundPlacesSnapshot();
+  const token = createBackgroundSyncToken();
+  let markerSaved = false;
+  try {
+    globalThis.localStorage.setItem(BACKGROUND_SYNC_PENDING_KEY, token);
+    markerSaved = true;
+  } catch {
+    // Keep the in-page warning even when the browser cannot persist its marker.
+  }
+  const save = backgroundSyncSaveQueue
+    .catch(() => {})
+    .then(() => savePlaces(snapshot));
+  backgroundSyncSaveQueue = save;
+  save.then(
+    () => {
+      if (generation === backgroundSyncSaveGeneration) {
+        let pending = readBackgroundSyncPending();
+        if (pending === token) {
+          try {
+            globalThis.localStorage.removeItem(BACKGROUND_SYNC_PENDING_KEY);
+            pending = null;
+          } catch {
+            // Leave the warning visible if the successful sync cannot be recorded.
+          }
+        }
+        if (pending === null) clearBackgroundSyncWarning();
+        else syncBackgroundSyncWarning();
+      }
+    },
+    () => {
+      if (generation === backgroundSyncSaveGeneration) {
+        if (!markerSaved) {
+          showBackgroundSyncWarning(
+            `${BACKGROUND_SYNC_WARNING} This warning may not survive a reload because browser storage is unavailable.`,
+          );
+        } else if (readBackgroundSyncPending() === token) {
+          showBackgroundSyncWarning();
+        } else {
+          syncBackgroundSyncWarning();
+        }
+      }
+    },
+  );
 }
 
 function renderPeople(node, location) {
@@ -407,9 +500,24 @@ followOtherTabs(
     // A check-in is not shown here, so it need not clear a half-typed form.
     if (!setupChanged) return;
     hideShare();
+    if (pendingImport !== null) {
+      closePreview();
+      transferStatus.textContent =
+        "Your locations changed in another tab. The import preview was closed; review the import again before importing.";
+    }
     render();
   },
 );
 
+window.addEventListener("storage", (event) => {
+  if (
+    event.key === BACKGROUND_SYNC_PENDING_KEY ||
+    event.key === null
+  ) {
+    syncBackgroundSyncWarning();
+  }
+});
+
+syncBackgroundSyncWarning();
 render();
 importFromHash();

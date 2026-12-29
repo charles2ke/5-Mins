@@ -29,17 +29,47 @@ export function loadSavedAlerts(location, storage = globalThis.localStorage) {
   const entry = Object.hasOwn(saved, location.id)
     ? saved[location.id]
     : null;
-  const age = Date.now() - Date.parse(entry?.asOf);
-  if (!Array.isArray(entry?.alerts) || !(age <= MAX_AGE_MS)) return null;
+  const defaultAsOf = Number.isFinite(Date.parse(entry?.coverageAsOf))
+    ? entry.coverageAsOf
+    : entry?.asOf;
+  if (!Array.isArray(entry?.alerts) ||
+      !(Date.now() - Date.parse(defaultAsOf) <= MAX_AGE_MS)) return null;
   if (entry.lat !== location.lat || entry.lon !== location.lon) return null;
   if (!Object.hasOwn(entry ?? {}, "radiusKm")) return null;
   if (entry.radiusKm !== (location.watch?.radiusKm ?? null)) {
     return null;
   }
+  const missing = new Set(Array.isArray(entry.missing) ? entry.missing : []);
+  const expired = new Set();
+  const retainedTimes = [defaultAsOf];
+  for (const [name, value] of Object.entries(entry.feedCoverage ?? {})) {
+    if (missing.has(name)) continue;
+    const time = Number.isFinite(Date.parse(value)) ? value : entry.asOf;
+    if (Date.now() - Date.parse(time) > MAX_AGE_MS) {
+      expired.add(name);
+      missing.add(name);
+    } else {
+      retainedTimes.push(time);
+    }
+  }
+  const alerts = expired.size === 0
+    ? entry.alerts.map((alert) => refreshMergedAlert(alert))
+    : mergeAlerts(entry.alerts.flatMap((alert) => {
+        if (Array.isArray(alert.components)) {
+          return alert.components.filter((component) => !expired.has(component.source));
+        }
+        const sources = Array.isArray(alert.sources) && alert.sources.length > 0
+          ? alert.sources.map((source) => source?.name).filter(Boolean)
+          : typeof alert.source === "string" ? alert.source.split(" + ") : [];
+        if (!sources.some((source) => expired.has(source))) return [alert];
+        // A legacy merged card cannot be separated into its original reports.
+        sources.forEach((source) => missing.add(source));
+        return [];
+      })).sort((a, b) => severityRank(a.severity) - severityRank(b.severity));
   return {
-    alerts: entry.alerts.map((alert) => refreshMergedAlert(alert)),
-    asOf: entry.asOf,
-    missing: Array.isArray(entry.missing) ? entry.missing : [],
+    alerts,
+    asOf: retainedTimes.reduce((a, b) => Date.parse(a) <= Date.parse(b) ? a : b),
+    missing: [...missing],
   };
 }
 
@@ -48,8 +78,8 @@ export function loadSavedAlerts(location, storage = globalThis.localStorage) {
  * locations that are not in `locations` any more.
  *
  * `missing` names the feeds that did not answer. What was saved from them
- * earlier is kept, so a warning is not lost because its feed failed once, and
- * `asOf` then stays at that earlier time: the age of the oldest part.
+ * earlier is kept, so a warning is not lost because its feed failed once.
+ * `asOf` is the oldest retained feed coverage, including empty responses.
  */
 export function saveAlerts(
   location,
@@ -96,13 +126,37 @@ export function saveAlerts(
         (name) => earlier.missing.includes(name) || ambiguousMissing.has(name),
       )
     : missing;
-  const hasStaleCoverage =
-    earlier && missing.some((name) => !earlier.missing.includes(name));
+  // Successful feeds share this refresh's time, even when they return no
+  // alerts. Only failed, previously covered feeds need individual exceptions.
+  // Older entries have no exceptions, so their aggregate age is a conservative
+  // starting point for every feed they covered.
+  const priorEntry = earlier ? previous[location.id] : null;
+  const priorDefault = Number.isFinite(Date.parse(priorEntry?.coverageAsOf))
+    ? priorEntry.coverageAsOf
+    : earlier?.asOf;
+  const feedCoverage = Object.fromEntries(
+    missing
+      .filter((name) => earlier && !missingFromCache.includes(name))
+      .map((name) => {
+        const time = Object.hasOwn(priorEntry?.feedCoverage ?? {}, name)
+          ? priorEntry.feedCoverage[name]
+          : priorDefault;
+        return [
+          name,
+          Number.isFinite(Date.parse(time)) ? time : earlier.asOf,
+        ];
+      }),
+  );
+  const oldest = [asOf, ...Object.values(feedCoverage)].reduce((a, b) =>
+    Date.parse(a) <= Date.parse(b) ? a : b,
+  );
   const entry = {
     alerts: [
       ...mergeAlerts([...currentComponents, ...carried, ...legacyCarried]),
     ].sort((a, b) => severityRank(a.severity) - severityRank(b.severity)),
-    asOf: hasStaleCoverage ? earlier.asOf : asOf,
+    asOf: oldest,
+    coverageAsOf: asOf,
+    feedCoverage,
     missing: missingFromCache,
     lat: location.lat,
     lon: location.lon,

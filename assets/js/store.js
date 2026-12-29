@@ -151,6 +151,39 @@ export function loadLocations(storage = globalThis.localStorage) {
   return locations;
 }
 
+/**
+ * Reads locations only when the stored list can be trusted as a whole.
+ * Returns null when storage is missing, unreadable, or invalid, so callers do
+ * not mistake a failed read for an intentionally empty watch list.
+ */
+export function loadLocationsStrict(storage) {
+  let raw;
+  try {
+    raw = (storage ?? globalThis.localStorage).getItem(STORAGE_KEY);
+  } catch {
+    return null;
+  }
+  if (raw === null) return null;
+
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(parsed)) return null;
+
+  const locations = [];
+  for (const entry of parsed) {
+    try {
+      locations.push(normaliseLocation(entry));
+    } catch {
+      return null;
+    }
+  }
+  return locations;
+}
+
 export function saveLocations(locations, storage = globalThis.localStorage) {
   try {
     storage.setItem(STORAGE_KEY, JSON.stringify(locations));
@@ -165,14 +198,27 @@ export function saveLocations(locations, storage = globalThis.localStorage) {
  * who is safe. The rest is read again first, so a page that has been open for
  * a while never undoes what was set up or imported in another tab.
  */
-export function saveCheckIns(location, storage = globalThis.localStorage) {
+export function saveCheckIns(
+  location,
+  storage = globalThis.localStorage,
+  changedPersonId = null,
+  clearCheckIns = false,
+  syncAlertIds = false,
+) {
   const stored = loadLocations(storage);
   const target = stored.find(({ id }) => id === location.id);
   if (!target) return;
-  target.alertIds = location.alertIds;
+  if (syncAlertIds && Array.isArray(location.alertIds)) {
+    target.alertIds = location.alertIds.filter((id) => typeof id === "string");
+  }
+
+  if (clearCheckIns) {
+    for (const person of target.people) person.safeAt = null;
+  }
+
   for (const person of target.people) {
     const known = location.people.find(({ id }) => id === person.id);
-    if (known) person.safeAt = known.safeAt;
+    if (known && changedPersonId === person.id) person.safeAt = known.safeAt;
   }
   saveLocations(stored, storage);
 }

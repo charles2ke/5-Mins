@@ -286,7 +286,22 @@ function eonetUrl() {
 
 /** The bare identifier of an alert, whether it is given as a URN or a URL. */
 function nwsId(value) {
-  return String(value ?? "").replace(`${NWS_ENDPOINT}/`, "");
+  const text = String(value ?? "").trim();
+  if (!text) return "";
+  try {
+    const url = new URL(text);
+    if (url.origin === "https://api.weather.gov") {
+      const prefix = "/alerts/";
+      if (url.pathname.startsWith(prefix)) {
+        return decodeURIComponent(url.pathname.slice(prefix.length));
+      }
+    }
+  } catch {
+    // URNs and bare identifiers need no URL parsing.
+  }
+  return text.startsWith(`${NWS_ENDPOINT}/`)
+    ? text.slice(`${NWS_ENDPOINT}/`.length)
+    : text;
 }
 
 function nwsReferences(props) {
@@ -298,21 +313,64 @@ function nwsReferences(props) {
 
 function mapWeatherAlerts(payload) {
   const features = Array.isArray(payload?.features) ? payload.features : [];
-  // An update or cancellation replaces the messages it refers to.
+  const referencesById = new Map();
+  for (const feature of features) {
+    const props = feature?.properties ?? {};
+    const id = nwsId(props.id || feature?.id);
+    if (id) referencesById.set(id, nwsReferences(props));
+  }
+  const cyclicIds = new Set();
+  for (const start of referencesById.keys()) {
+    const seen = new Set();
+    const pending = [...(referencesById.get(start) ?? [])];
+    let reachesStart = false;
+    while (pending.length) {
+      const current = pending.pop();
+      if (current === start) {
+        reachesStart = true;
+        break;
+      }
+      if (seen.has(current)) continue;
+      seen.add(current);
+      pending.push(...(referencesById.get(current) ?? []));
+    }
+    if (reachesStart) cyclicIds.add(start);
+  }
+  const referenceClosure = (id) => {
+    if (!id || cyclicIds.has(id)) return [];
+    const found = new Set();
+    const pending = [id];
+    while (pending.length) {
+      const current = pending.shift();
+      if (found.has(current)) continue;
+      found.add(current);
+      for (const reference of referencesById.get(current) ?? []) {
+        if (!cyclicIds.has(reference) && !found.has(reference)) pending.push(reference);
+      }
+    }
+    found.delete(id);
+    return [...found];
+  };
+  // An update or cancellation replaces all messages in its explicit reference
+  // chain, not only the immediately named message.
   const superseded = new Set(
-    features.flatMap((feature) => nwsReferences(feature?.properties)),
+    features.flatMap((feature) =>
+      referenceClosure(nwsId(feature?.properties?.id || feature?.id))
+    ),
   );
   return features.flatMap((feature, index) => {
     const props = feature?.properties ?? {};
     const id = props.id || feature?.id || `nws-${index}`;
     if (superseded.has(nwsId(id))) return [];
     const cancelled = String(props.messageType).toLowerCase() === "cancel";
+    const bareId = nwsId(id);
+    const referencedIds = referenceClosure(bareId);
     return [
       {
         id,
         // Earlier messages of the same warning, so an update is not mistaken
         // for a new alert.
-        ids: [...new Set([id, nwsId(id), ...nwsReferences(props)])],
+        ids: [...new Set([id, bareId, ...nwsReferences(props), ...referencedIds])],
         source: "US National Weather Service",
         event: props.event || "Weather alert",
         hazard: hazardFromName(props.event),

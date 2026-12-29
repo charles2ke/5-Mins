@@ -87,8 +87,11 @@ The site is published automatically from `main`.
   shown with the time they were loaded and a warning that they may be stale. If
   only some feeds fail, the page names them, does not claim there are no alerts,
   and their earlier alerts stay saved for offline use when the feed and query
-  radius can be identified. Older snapshots without a recorded radius cannot
-  be reused.
+  radius can be identified. The saved time reflects the oldest retained feed
+  coverage, even when that feed returned no alerts. Coverage older than seven
+  days is discarded per feed when its age is known. Older snapshots without a
+  recorded radius cannot be reused; snapshots without per-feed ages expire
+  together using their saved time.
 - Alerts that reach the whole planet, such as the NOAA space weather alerts, are
   listed once under a **Worldwide** card instead of on every location, and that
   card carries no local weather. A **Show worldwide alerts** switch hides that

@@ -33,7 +33,7 @@ function timeGap(a, b) {
 /** How well two alerts match, lower is better, or null for separate events. */
 function matchScore(a, b) {
   if (a.source === b.source) return null;
-  if (a.sameAs === b.id || b.sameAs === a.id) return [0, 0];
+  if (a.sameAs === b.id || b.sameAs === a.id) return [-1, 0];
   const rule = RULES[a.hazard];
   if (!rule || a.hazard !== b.hazard || !a.position || !b.position) return null;
   if (!a.effective || !b.effective) return null;

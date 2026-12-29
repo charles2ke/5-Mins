@@ -155,6 +155,74 @@ test("keeps a location saved before city and country existed", async ({
   await expect(page.locator("[data-location-place]")).toBeHidden();
 });
 
+test("keeps a failed background sync warning across reload until another tab syncs successfully", async ({
+  page,
+  context,
+}) => {
+  await page.evaluate(() => {
+    indexedDB.open = () => {
+      throw new DOMException("Storage is unavailable", "UnknownError");
+    };
+  });
+  await addLocation(page);
+
+  const warning = page.locator("#background-sync-warning");
+  await expect(warning).toBeVisible();
+  await expect(warning).toContainText(
+    "background-alert watch list could not be updated",
+  );
+
+  await page.getByRole("button", { name: "Show link and QR code" }).click();
+  await expect(warning).toBeVisible();
+
+  await page.reload();
+  await expect(warning).toBeVisible();
+
+  const otherTab = await context.newPage();
+  await otherTab.goto("/setup.html");
+  await otherTab.getByLabel("Person name").fill("Ada Lovelace");
+  await otherTab.getByLabel("Email or phone").fill("ada@example.com");
+  await otherTab.getByRole("button", { name: "Add person" }).click();
+  await expect(warning).toBeHidden();
+});
+
+test("closes an import preview when locations change in another tab", async ({
+  page,
+  context,
+}) => {
+  await addLocation(page, { name: "Home" });
+  await page.locator("#import-input").setInputFiles({
+    name: "export.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(
+      JSON.stringify({
+        app: "5-mins",
+        version: 1,
+        locations: [
+          {
+            id: "imported",
+            name: "Imported",
+            lat: 10,
+            lon: 20,
+            people: [],
+          },
+        ],
+      }),
+    ),
+  });
+  await expect(page.locator("#import-preview")).toBeVisible();
+
+  const otherTab = await context.newPage();
+  await otherTab.goto("/setup.html");
+  await addLocation(otherTab, { name: "Away" });
+
+  await expect(page.locator("#import-preview")).toBeHidden();
+  await expect(page.locator("#transfer-status")).toContainText(
+    "Your locations changed in another tab",
+  );
+  await expect(page.locator("[data-location]")).toHaveCount(2);
+});
+
 test("rejects invalid coordinates", async ({ page }) => {
   await addLocation(page, { name: "Nowhere", lat: "999", lon: "0" });
   await expect(

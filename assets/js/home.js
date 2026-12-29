@@ -15,7 +15,12 @@ import { hazardLabel } from "./hazards.js";
 import { nextAlertTransition, refreshMergedAlert } from "./merge.js";
 import { describePlace, matchesFilters, placeKey, placeOptions } from "./places.js";
 import { buildWarning, shareWarning, warningLink } from "./notify.js";
-import { followOtherTabs, loadLocations, saveCheckIns } from "./store.js";
+import {
+  followOtherTabs,
+  loadLocations,
+  loadLocationsStrict,
+  saveCheckIns,
+} from "./store.js";
 import { drawGraticule, drawLand, drawMarkers } from "./worldmap.js";
 import {
   createWeatherIcon,
@@ -260,7 +265,7 @@ function syncSafetyCheckIns(location, { alerts, errors }) {
     next.size === known.size && [...next].every((id) => known.has(id));
   if (triggered || !sameAlerts) {
     location.alertIds = [...next];
-    saveCheckIns(location);
+    saveCheckIns(location, globalThis.localStorage, null, triggered, true);
   }
 }
 
@@ -788,7 +793,9 @@ function renderPeople(node, location, alerting, warning = null) {
     markSafe.setAttribute("aria-label", `I'm safe: ${person.name}`);
     markSafe.addEventListener("click", () => {
       person.safeAt = new Date().toISOString();
-      saveCheckIns(location);
+      // This explicit person update prevents a stale page snapshot from
+      // undoing another tab's concurrent check-in.
+      saveCheckIns(location, globalThis.localStorage, person.id);
       render();
     });
 
@@ -797,7 +804,7 @@ function renderPeople(node, location, alerting, warning = null) {
     undoSafe.setAttribute("aria-label", `Undo safe: ${person.name}`);
     undoSafe.addEventListener("click", () => {
       person.safeAt = null;
-      saveCheckIns(location);
+      saveCheckIns(location, globalThis.localStorage, person.id);
       render();
     });
     list.append(item);
@@ -1083,6 +1090,7 @@ function render() {
   locationList.textContent = "";
   for (const location of shown) {
     renderLocation(location);
+    rememberShown(location, localAlerts(location));
   }
   if (worldwide.length > 0) {
     renderWorldwide(worldwide);
@@ -1154,7 +1162,6 @@ async function loadAlertsFor(location, generation, setup) {
       errors,
     });
     results.set(location.id, { status: "ready", alerts, errors, stale: false, asOf });
-    rememberShown(location, alerts);
   } catch (error) {
     if (!refreshIsCurrent(generation, setup)) return;
     results.set(
@@ -1340,9 +1347,12 @@ followOtherTabs(
   },
 );
 
-savePlaces(locations).catch(() => {
-  // Without IndexedDB there is no background check to prepare.
-});
+const backgroundLocations = loadLocationsStrict();
+if (backgroundLocations !== null) {
+  savePlaces(backgroundLocations).catch(() => {
+    // Without IndexedDB there is no background check to prepare.
+  });
+}
 readFiltersFromUrl();
 render();
 syncFiltersToUrl();

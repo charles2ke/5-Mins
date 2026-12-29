@@ -19,6 +19,72 @@ import {
 
 /* ---------------------------------------------------------------- merging */
 
+test("preserves concurrent check-ins and explicit resets in storage", async ({
+  page,
+}) => {
+  await page.goto("/");
+
+  const result = await page.evaluate(async () => {
+    const { saveCheckIns, STORAGE_KEY } = await import("/assets/js/store.js");
+    const ada = {
+      id: "ada",
+      name: "Ada Lovelace",
+      contact: "ada@example.com",
+      safeAt: "2026-01-01T10:00:00.000Z",
+    };
+    const alan = {
+      id: "alan",
+      name: "Alan Turing",
+      contact: "+1 (305) 555 0134",
+      safeAt: null,
+    };
+    const location = {
+      id: "miami",
+      name: "Miami home",
+      lat: 25.7617,
+      lon: -80.1918,
+      watch: { radiusKm: null, minSeverity: "", hazards: [], critical: false },
+      people: [ada, alan],
+      alertIds: ["current"],
+    };
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([location]));
+
+    const stale = JSON.parse(JSON.stringify(location));
+    stale.people[0].safeAt = null;
+    stale.people[1].safeAt = "2026-01-01T10:01:00.000Z";
+    stale.alertIds = ["stale"];
+
+    const freshLocation = JSON.parse(JSON.stringify(location));
+    freshLocation.alertIds = ["fresh-from-another-tab"];
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([freshLocation]));
+
+    saveCheckIns(stale, localStorage, "alan");
+
+    const afterPersonChange = JSON.parse(
+      localStorage.getItem(STORAGE_KEY),
+    )[0];
+
+    saveCheckIns(location, localStorage, null, true, true);
+    const afterReset = JSON.parse(localStorage.getItem(STORAGE_KEY))[0];
+
+    return { afterPersonChange, afterReset };
+  });
+
+  expect(result.afterPersonChange.people[0].safeAt).toBe(
+    "2026-01-01T10:00:00.000Z",
+  );
+  expect(result.afterPersonChange.people[1].safeAt).toBe(
+    "2026-01-01T10:01:00.000Z",
+  );
+  expect(result.afterPersonChange.alertIds).toEqual([
+    "fresh-from-another-tab",
+  ]);
+  expect(result.afterReset.people.map(({ safeAt }) => safeAt)).toEqual([
+    null,
+    null,
+  ]);
+});
+
 test("merges one earthquake from three feeds and credits each source", async ({
   page,
 }, testInfo) => {
