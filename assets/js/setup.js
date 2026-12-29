@@ -1,11 +1,26 @@
 import { createCityAutocomplete } from "./autocomplete.js";
+import { hazardLabel, HAZARDS } from "./hazards.js";
 import {
+  followOtherTabs,
   loadLocations,
+  MAX_RADIUS_KM,
+  MIN_RADIUS_KM,
   normaliseLocation,
   normalisePerson,
+  normaliseWatch,
   saveLocations,
 } from "./store.js";
 import { describePlace } from "./places.js";
+import {
+  drawQrCode,
+  exportData,
+  importLink,
+  MAX_IMPORT_BYTES,
+  mergeImport,
+  parseImport,
+  readImportHash,
+} from "./transfer.js";
+import { savePlaces } from "./watch-db.js";
 
 const locationForm = document.querySelector("#location-form");
 const locationFormError = document.querySelector("#location-form-error");
@@ -19,7 +34,26 @@ const cityStatus = document.querySelector("#city-status");
 const locationTemplate = document.querySelector("#location-template");
 const personTemplate = document.querySelector("#person-template");
 
+const exportFileButton = document.querySelector("#export-file");
+const exportLinkButton = document.querySelector("#export-link");
+const importFileButton = document.querySelector("#import-file");
+const importInput = document.querySelector("#import-input");
+const transferStatus = document.querySelector("#transfer-status");
+const transferError = document.querySelector("#transfer-error");
+const shareExport = document.querySelector("#share-export");
+const exportUrl = document.querySelector("#export-url");
+const qrCode = document.querySelector("#qr-code");
+const qrNote = document.querySelector("#qr-note");
+const importPreview = document.querySelector("#import-preview");
+const importHeading = document.querySelector("#import-heading");
+const importList = document.querySelector("#import-list");
+const importNote = document.querySelector("#import-note");
+const importConfirm = document.querySelector("#import-confirm");
+const importCancel = document.querySelector("#import-cancel");
+
 let locations = loadLocations();
+/** Locations read from a file or link, waiting for the reader to confirm. */
+let pendingImport = null;
 
 function showError(element, message) {
   element.textContent = message;
@@ -33,6 +67,11 @@ function clearError(element) {
 
 function persist() {
   saveLocations(locations);
+  // A link or QR code on screen would no longer match what is stored.
+  hideShare();
+  savePlaces(locations).catch(() => {
+    // Without IndexedDB there is no background check to prepare.
+  });
 }
 
 function renderPeople(node, location) {
@@ -56,6 +95,72 @@ function renderPeople(node, location) {
       });
     list.append(item);
   }
+}
+
+function watchSummary({ radiusKm, minSeverity, hazards, critical }) {
+  return [
+    radiusKm === null ? "default radius" : `${radiusKm} km`,
+    minSeverity ? `${minSeverity} or worse` : "any severity",
+    hazards.length === 0 ? "all hazards" : hazards.map(hazardLabel).join(", "),
+    critical && "critical",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+function renderWatch(node, location) {
+  const form = node.querySelector("[data-watch-form]");
+  const summary = node.querySelector("[data-watch-summary]");
+  const status = node.querySelector("[data-watch-status]");
+  const error = node.querySelector("[data-watch-error]");
+
+  const chips = node.querySelector("[data-hazards]");
+  for (const { key, label } of HAZARDS) {
+    const chip = document.createElement("label");
+    chip.className = "chip";
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.name = "hazards";
+    input.value = key;
+    input.checked = location.watch.hazards.includes(key);
+    chip.append(input, label);
+    chips.append(chip);
+  }
+  form.elements.radiusKm.value = location.watch.radiusKm ?? "";
+  form.elements.minSeverity.value = location.watch.minSeverity;
+  form.elements.critical.checked = location.watch.critical;
+  summary.textContent = watchSummary(location.watch);
+
+  form.addEventListener("input", () => {
+    status.textContent = "";
+  });
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const data = new FormData(form);
+    const input = form.elements.radiusKm;
+    const radiusKm = input.value === "" ? null : input.valueAsNumber;
+    const watch = normaliseWatch({
+      radiusKm,
+      minSeverity: data.get("minSeverity"),
+      hazards: data.getAll("hazards"),
+      critical: data.has("critical"),
+    });
+    // normaliseWatch drops an unusable radius; say so instead of ignoring it.
+    // A number field also reads as empty when its text is not a number.
+    if (watch.radiusKm !== radiusKm || input.validity.badInput) {
+      status.textContent = "";
+      showError(
+        error,
+        `The radius must be between ${MIN_RADIUS_KM} and ${MAX_RADIUS_KM} km, or empty for the default.`,
+      );
+      return;
+    }
+    clearError(error);
+    location.watch = watch;
+    persist();
+    summary.textContent = watchSummary(watch);
+    status.textContent = "Saved.";
+  });
 }
 
 function renderLocation(location) {
@@ -102,10 +207,13 @@ function renderLocation(location) {
   });
 
   renderPeople(node, location);
+  renderWatch(node, location);
   locationList.append(node);
 }
 
 function render() {
+  exportFileButton.disabled = locations.length === 0;
+  exportLinkButton.disabled = locations.length === 0;
   locationList.textContent = "";
   emptyState.hidden = locations.length > 0;
   for (const location of locations) {
@@ -173,4 +281,135 @@ useMyLocationButton.addEventListener("click", () => {
   );
 });
 
+/* ------------------------------------------------------- export and import */
+
+function hideShare() {
+  shareExport.hidden = true;
+  exportUrl.value = "";
+  qrCode.textContent = "";
+}
+
+function resetTransfer() {
+  clearError(transferError);
+  transferStatus.textContent = "";
+  hideShare();
+}
+
+function closePreview() {
+  pendingImport = null;
+  importPreview.hidden = true;
+}
+
+/** Nothing is stored before the reader has seen what the import contains. */
+function previewImport(text) {
+  resetTransfer();
+  closePreview();
+  let parsed;
+  try {
+    parsed = parseImport(text);
+  } catch (error) {
+    showError(transferError, error.message);
+    return;
+  }
+
+  pendingImport = parsed.locations;
+  importList.textContent = "";
+  for (const location of parsed.locations) {
+    const item = document.createElement("li");
+    const count = location.people.length;
+    item.textContent = `${location.name}: ${count} ${count === 1 ? "person" : "people"}, ${watchSummary(location.watch)}`;
+    importList.append(item);
+  }
+  const { replaced } = mergeImport(locations, parsed.locations);
+  importNote.textContent = [
+    replaced > 0 &&
+      `${replaced} already on this device will be replaced, including its people.`,
+    parsed.skipped > 0 && `${parsed.skipped} unusable entries are left out.`,
+    "Your other locations stay as they are.",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  importPreview.hidden = false;
+  importHeading.focus();
+}
+
+exportFileButton.addEventListener("click", () => {
+  resetTransfer();
+  const json = JSON.stringify(exportData(locations), null, 2);
+  const url = URL.createObjectURL(new Blob([json], { type: "application/json" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `5-mins-export-${new Date().toISOString().slice(0, 10)}.json`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  transferStatus.textContent =
+    "Export created. The file contains the contacts of your people: keep it private.";
+});
+
+exportLinkButton.addEventListener("click", () => {
+  resetTransfer();
+  const link = importLink(exportData(locations), document.baseURI);
+  const code = drawQrCode(link);
+  exportUrl.value = link;
+  qrNote.hidden = code !== null;
+  if (code) qrCode.append(code);
+  shareExport.hidden = false;
+});
+
+exportUrl.addEventListener("focus", () => exportUrl.select());
+
+importFileButton.addEventListener("click", () => importInput.click());
+
+importInput.addEventListener("change", async () => {
+  const [file] = importInput.files;
+  if (!file) return;
+  try {
+    if (file.size > MAX_IMPORT_BYTES) {
+      throw new Error("This file is too large to be a 5-Mins export.");
+    }
+    previewImport(await file.text());
+  } catch (error) {
+    showError(transferError, error.message);
+  } finally {
+    // Lets the same file be picked again.
+    importInput.value = "";
+  }
+});
+
+importConfirm.addEventListener("click", () => {
+  const count = pendingImport.length;
+  ({ locations } = mergeImport(locations, pendingImport));
+  closePreview();
+  persist();
+  render();
+  transferStatus.textContent = `Imported ${count} ${count === 1 ? "location" : "locations"}.`;
+});
+
+importCancel.addEventListener("click", closePreview);
+
+function importFromHash() {
+  const text = readImportHash(window.location.hash);
+  if (text === null) return;
+  // The link carries contacts, so it should not linger in the address bar.
+  window.history.replaceState(
+    null,
+    "",
+    `${window.location.pathname}${window.location.search}`,
+  );
+  previewImport(text);
+}
+
+window.addEventListener("hashchange", importFromHash);
+
+followOtherTabs(
+  () => locations,
+  (setupChanged) => {
+    // A check-in is not shown here, so it need not clear a half-typed form.
+    if (!setupChanged) return;
+    hideShare();
+    render();
+  },
+);
+
 render();
+importFromHash();

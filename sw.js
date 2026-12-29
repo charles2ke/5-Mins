@@ -3,10 +3,10 @@
  *
  * It keeps a copy of the app shell (HTML, CSS, modules and icons) so the app
  * still opens on a phone, tablet or desktop that is offline or on a flaky
- * connection. Alert feeds are always fetched from the network: a cached
- * disaster alert would be worse than no alert at all.
+ * connection. Alert feeds are never answered from this cache: the page keeps
+ * the last alerts itself, so it can always show how old they are.
  */
-const CACHE_NAME = "5-mins-shell-v5";
+const CACHE_NAME = "5-mins-shell-v6";
 
 /** Everything needed to render the app without a network connection. */
 const APP_SHELL = [
@@ -19,9 +19,15 @@ const APP_SHELL = [
   "./assets/styles.css",
   "./assets/js/home.js",
   "./assets/js/setup.js",
+  "./assets/js/alert-cache.js",
   "./assets/js/alerts.js",
   "./assets/js/autocomplete.js",
+  "./assets/js/background-alerts.js",
+  "./assets/js/background.js",
   "./assets/js/cities.js",
+  "./assets/js/guidance.js",
+  "./assets/js/hazards.js",
+  "./assets/js/merge.js",
   "./assets/js/notify.js",
   "./assets/js/places.js",
   "./assets/js/world-land.js",
@@ -29,6 +35,9 @@ const APP_SHELL = [
   "./assets/js/pwa.js",
   "./assets/js/store.js",
   "./assets/js/theme.js",
+  "./assets/js/transfer.js",
+  "./assets/js/vendor/qrcode-generator.js",
+  "./assets/js/watch-db.js",
   "./assets/js/weather.js",
   "./assets/icons/icon.svg",
   "./assets/icons/icon-192.png",

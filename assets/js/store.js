@@ -1,3 +1,5 @@
+import { isHazard } from "./hazards.js";
+
 const STORAGE_KEY = "5-mins.locations.v1";
 
 function createId() {
@@ -18,6 +20,34 @@ function normaliseTimestamp(value) {
   }
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
+/** Severities a location can ask for as a minimum, worst first. */
+export const MIN_SEVERITIES = ["Extreme", "Severe", "Moderate", "Minor"];
+export const MIN_RADIUS_KM = 10;
+export const MAX_RADIUS_KM = 5000;
+
+/**
+ * What a location wants to hear about. Unusable values fall back to the
+ * default, which is every alert within the normal radius of each feed:
+ * `radiusKm` null, `minSeverity` "" and `hazards` empty.
+ */
+export function normaliseWatch(input) {
+  const radius = input?.radiusKm;
+  return {
+    radiusKm:
+      isFiniteNumber(radius) && radius >= MIN_RADIUS_KM && radius <= MAX_RADIUS_KM
+        ? radius
+        : null,
+    minSeverity: MIN_SEVERITIES.includes(input?.minSeverity)
+      ? input.minSeverity
+      : "",
+    hazards: Array.isArray(input?.hazards)
+      ? [...new Set(input.hazards.filter(isHazard))]
+      : [],
+    // Notifications for this place stay on screen until they are dismissed.
+    critical: input?.critical === true,
+  };
 }
 
 /**
@@ -48,6 +78,7 @@ export function normaliseLocation(input) {
     country,
     lat,
     lon,
+    watch: normaliseWatch(input.watch),
     people: Array.isArray(input.people)
       ? input.people.flatMap((person) => {
           try {
@@ -127,6 +158,64 @@ export function saveLocations(locations, storage = globalThis.localStorage) {
     // Storage may be unavailable (private mode, quota); the app still works
     // for the current session.
   }
+}
+
+/**
+ * Stores only what the home page changes about a location: the alerts seen and
+ * who is safe. The rest is read again first, so a page that has been open for
+ * a while never undoes what was set up or imported in another tab.
+ */
+export function saveCheckIns(location, storage = globalThis.localStorage) {
+  const stored = loadLocations(storage);
+  const target = stored.find(({ id }) => id === location.id);
+  if (!target) return;
+  target.alertIds = location.alertIds;
+  for (const person of target.people) {
+    const known = location.people.find(({ id }) => id === person.id);
+    if (known) person.safeAt = known.safeAt;
+  }
+  saveLocations(stored, storage);
+}
+
+function setupOf(locations) {
+  return JSON.stringify(locations, (key, value) =>
+    key === "alertIds" || key === "safeAt" ? undefined : value,
+  );
+}
+
+/**
+ * Brings `locations` in line with what another tab stored. Known entries are
+ * updated in place, as the page may hold on to them. Returns true when more
+ * than the check-ins changed.
+ */
+function syncLocations(locations) {
+  const before = setupOf(locations);
+  const next = loadLocations().map((fresh) => {
+    const known = locations.find(({ id }) => id === fresh.id);
+    if (!known) return fresh;
+    const people = fresh.people.map((person) =>
+      Object.assign(known.people.find(({ id }) => id === person.id) ?? {}, person),
+    );
+    return Object.assign(known, fresh, { people });
+  });
+  locations.splice(0, locations.length, ...next);
+  return setupOf(locations) !== before;
+}
+
+/**
+ * Follows changes made in other tabs. `getLocations` returns the list to keep
+ * up to date and `onChange` is told whether more than the check-ins changed.
+ */
+export function followOtherTabs(getLocations, onChange) {
+  const sync = () => onChange(syncLocations(getLocations()));
+  window.addEventListener("storage", (event) => {
+    // The key is null when everything was cleared.
+    if (event.key === STORAGE_KEY || event.key === null) sync();
+  });
+  // A page restored by the back button missed the events in between.
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted) sync();
+  });
 }
 
 export { STORAGE_KEY };
