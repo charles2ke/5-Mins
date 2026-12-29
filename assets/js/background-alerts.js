@@ -4,7 +4,7 @@
  * on the home page.
  */
 import { CHECK_TAG } from "./background.js";
-import { loadLocations, STORAGE_KEY } from "./store.js";
+import { loadLocationsStrict, STORAGE_KEY } from "./store.js";
 import { savePlaces } from "./watch-db.js";
 
 /** How often to ask for a check; the browser decides, usually far less often. */
@@ -40,18 +40,14 @@ export function supportsBackgroundAlerts() {
 
 function locationsForBackground() {
   const raw = globalThis.localStorage.getItem(STORAGE_KEY);
-  if (raw !== null) {
-    let parsed;
-    try {
-      parsed = JSON.parse(raw);
-    } catch {
-      throw new Error("The saved watch list is not valid JSON.");
-    }
-    if (!Array.isArray(parsed)) {
-      throw new Error("The saved watch list is not a list.");
-    }
+  if (raw === null) {
+    throw new Error("The saved watch list is missing.");
   }
-  return loadLocations({ getItem: () => raw });
+  const locations = loadLocationsStrict({ getItem: () => raw });
+  if (locations === null) {
+    throw new Error("The saved watch list is invalid.");
+  }
+  return locations;
 }
 
 async function backgroundPermission() {
@@ -63,6 +59,12 @@ async function backgroundPermission() {
   } catch {
     return "denied";
   }
+}
+
+async function backgroundStorageError() {
+  return (await backgroundState().catch(() => null)) === "on"
+    ? "storage-error-on"
+    : "storage-error";
 }
 
 /** "unsupported", "blocked", "needs-install", "off" or "on". */
@@ -79,15 +81,18 @@ export async function backgroundState() {
 
 export async function enableBackgroundAlerts() {
   if (!supportsBackgroundAlerts()) return "unsupported";
+  try {
+    locationsForBackground();
+  } catch {
+    return backgroundStorageError();
+  }
   const permission = await Notification.requestPermission();
   if (permission === "denied") return "blocked";
   if (permission !== "granted") return "off";
   try {
-    await savePlaces(locationsForBackground());
+    await savePlaces();
   } catch {
-    return (await backgroundState().catch(() => null)) === "on"
-      ? "storage-error-on"
-      : "storage-error";
+    return backgroundStorageError();
   }
   try {
     const registration = await navigator.serviceWorker.ready;

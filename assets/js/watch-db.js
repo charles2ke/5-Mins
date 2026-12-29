@@ -1,3 +1,5 @@
+import { loadLocationsStrict, STORAGE_KEY } from "./store.js";
+
 /**
  * What the background check needs, in IndexedDB because a service worker
  * cannot read localStorage: where to look (never the people or their
@@ -27,8 +29,13 @@ async function update(key, change) {
       const request = store.get(key);
       let next;
       request.onsuccess = () => {
-        next = change(request.result);
-        store.put(next, key);
+        try {
+          next = change(request.result);
+          store.put(next, key);
+        } catch (error) {
+          reject(error);
+          transaction.abort();
+        }
       };
       transaction.oncomplete = () => resolve(next);
       transaction.onerror = () => reject(transaction.error);
@@ -39,15 +46,29 @@ async function update(key, change) {
   }
 }
 
-export function savePlaces(locations) {
-  const places = locations.map(({ id, name, lat, lon, watch }) => ({
+function currentPlaces() {
+  const raw = globalThis.localStorage.getItem(STORAGE_KEY);
+  if (raw === null) {
+    throw new Error("The saved location list is missing.");
+  }
+
+  const locations = loadLocationsStrict({ getItem: () => raw });
+  if (locations === null) {
+    throw new Error("The saved location list is missing or invalid.");
+  }
+  return locations.map(({ id, name, lat, lon, watch }) => ({
     id,
     name,
     lat,
     lon,
     watch,
   }));
-  return update("places", () => places);
+}
+
+export function savePlaces() {
+  // Read the canonical list only once this tab has its IndexedDB write
+  // transaction. Older tabs therefore cannot reapply a captured snapshot.
+  return update("places", currentPlaces);
 }
 
 export async function loadPlaces() {

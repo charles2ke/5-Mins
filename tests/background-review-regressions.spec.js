@@ -4,23 +4,49 @@ test.use({ channel: "chromium" });
 
 async function prepareBackgroundAlerts(
   page,
-  { failIndexedDB = false, failLocalStorage = false } = {},
+  {
+    failIndexedDB = false,
+    failLocalStorage = false,
+    invalidLocation = false,
+    missingLocation = false,
+    seedExistingPlaces = false,
+  } = {},
 ) {
   await page.addInitScript(
-    ({ failIndexedDB: shouldFailIndexedDB, failLocalStorage: shouldFailLocalStorage }) => {
-      localStorage.setItem(
-        "5-mins.locations.v1",
-        JSON.stringify([
-          {
-            id: "miami",
-            name: "Miami home",
-            lat: 25.7617,
-            lon: -80.1918,
-            watch: { hazards: ["storm"], critical: true },
-            people: [{ name: "Ada", contact: "ada@example.com" }],
-          },
-        ]),
-      );
+    ({
+      failIndexedDB: shouldFailIndexedDB,
+      failLocalStorage: shouldFailLocalStorage,
+      invalidLocation: shouldUseInvalidLocation,
+      missingLocation: shouldUseMissingLocation,
+      seedExistingPlaces: shouldSeedExistingPlaces,
+    }) => {
+      if (shouldUseMissingLocation) {
+        localStorage.removeItem("5-mins.locations.v1");
+      } else {
+        localStorage.setItem(
+          "5-mins.locations.v1",
+          JSON.stringify(shouldUseInvalidLocation ? [
+            {
+              id: "miami",
+              name: "Miami home",
+              lat: 25.7617,
+              lon: -80.1918,
+              watch: { hazards: ["storm"], critical: true },
+              people: [{ name: "Ada", contact: "ada@example.com" }],
+            },
+            { id: "invalid", name: "Broken", lat: "not-a-coordinate", lon: 2 },
+          ] : [
+            {
+              id: "miami",
+              name: "Miami home",
+              lat: 25.7617,
+              lon: -80.1918,
+              watch: { hazards: ["storm"], critical: true },
+              people: [{ name: "Ada", contact: "ada@example.com" }],
+            },
+          ]),
+        );
+      }
       if (!("PeriodicSyncManager" in globalThis)) {
         globalThis.PeriodicSyncManager = class {};
       }
@@ -36,7 +62,7 @@ async function prepareBackgroundAlerts(
         getTags: async () => [...tags],
       });
       navigator.permissions.query = async () => ({ state: "granted" });
-      if (shouldFailLocalStorage) {
+      if (shouldSeedExistingPlaces || shouldFailLocalStorage) {
         const request = indexedDB.open("5-mins", 1);
         request.onupgradeneeded = () =>
           request.result.createObjectStore("background");
@@ -52,13 +78,15 @@ async function prepareBackgroundAlerts(
             globalThis.watchDbSeededForTest = true;
           };
         };
-        const originalGetItem = Storage.prototype.getItem;
-        Storage.prototype.getItem = function (key) {
-          if (key === "5-mins.locations.v1") {
-            throw new DOMException("Storage is unavailable", "SecurityError");
-          }
-          return originalGetItem.call(this, key);
-        };
+        if (shouldFailLocalStorage) {
+          const originalGetItem = Storage.prototype.getItem;
+          Storage.prototype.getItem = function (key) {
+            if (key === "5-mins.locations.v1") {
+              throw new DOMException("Storage is unavailable", "SecurityError");
+            }
+            return originalGetItem.call(this, key);
+          };
+        }
       }
       if (shouldFailIndexedDB) {
         indexedDB.open = () => {
@@ -66,7 +94,13 @@ async function prepareBackgroundAlerts(
         };
       }
     },
-    { failIndexedDB, failLocalStorage },
+    {
+      failIndexedDB,
+      failLocalStorage,
+      invalidLocation,
+      missingLocation,
+      seedExistingPlaces,
+    },
   );
 }
 
@@ -137,6 +171,67 @@ test("does not enable background alerts when the watch list cannot be saved", as
     "Could not update the watch list for background alerts",
   );
   expect(await page.evaluate(() => periodicSyncCallsForTest)).toEqual([]);
+});
+
+test("does not enable background alerts with an invalid saved location", async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(["notifications"]);
+  await prepareBackgroundAlerts(page, { invalidLocation: true });
+  await page.goto("/install.html");
+
+  const toggle = page.getByRole("switch", { name: "Background alerts" });
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-checked", "false");
+  await expect(page.locator("#background-status")).toContainText(
+    "Could not update the watch list for background alerts",
+  );
+  expect(await page.evaluate(() => periodicSyncCallsForTest)).toEqual([]);
+});
+
+test("does not clear saved watches when the location-list key is missing", async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(["notifications"]);
+  await prepareBackgroundAlerts(page, {
+    missingLocation: true,
+    seedExistingPlaces: true,
+  });
+  await page.goto("/install.html");
+  await page.waitForFunction(() => globalThis.watchDbSeededForTest);
+
+  const toggle = page.getByRole("switch", { name: "Background alerts" });
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-checked", "false");
+  await expect(page.locator("#background-status")).toContainText(
+    "Could not update the watch list for background alerts",
+  );
+  expect(await page.evaluate(() => periodicSyncCallsForTest)).toEqual([]);
+
+  const places = await page.evaluate(
+    () =>
+      new Promise((resolve, reject) => {
+        const request = indexedDB.open("5-mins");
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => {
+          const db = request.result;
+          const get = db
+            .transaction("background")
+            .objectStore("background")
+            .get("places");
+          get.onsuccess = () => {
+            db.close();
+            resolve(get.result);
+          };
+          get.onerror = () => reject(get.error);
+        };
+      }),
+  );
+  expect(places).toEqual([
+    { id: "old", name: "Previously saved", lat: 1, lon: 2 },
+  ]);
 });
 
 test("does not replace the background watch list when local storage is unreadable", async ({

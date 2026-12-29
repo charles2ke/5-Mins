@@ -2,6 +2,8 @@ import { expect, test } from "@playwright/test";
 import {
   activeAlerts,
   attach,
+  ago,
+  HOUR,
   miami,
   seed,
   stub,
@@ -101,6 +103,78 @@ test("notifies about a new alert while no page is open", async ({
   expect(JSON.stringify(stored)).not.toContain("ada@example.com");
 });
 
+test("isolates notification failures and saves each successful alert immediately", async ({
+  page,
+}) => {
+  await stub(page, {
+    weather: [
+      weatherAlert("first", { effective: ago(HOUR).toISOString() }),
+      weatherAlert("second", { effective: ago(2 * HOUR).toISOString() }),
+      weatherAlert("third", { effective: ago(3 * HOUR).toISOString() }),
+    ],
+  });
+  await page.goto("/setup.html");
+
+  const result = await page.evaluate(async () => {
+    const { checkPlaces } = await import("/assets/js/background.js");
+    const { loadSeen, savePlaces } = await import("/assets/js/watch-db.js");
+    localStorage.setItem(
+      "5-mins.locations.v1",
+      JSON.stringify([
+        {
+          id: "miami",
+          name: "Test location",
+          lat: 25.7617,
+          lon: -80.1918,
+          watch: { hazards: ["storm"], critical: true },
+        },
+      ]),
+    );
+    await savePlaces();
+
+    const attempts = [];
+    const seenBeforeAttempt = {};
+    await checkPlaces({
+      showNotification: async (_title, { tag }) => {
+        const id = tag.split(":").at(-1);
+        const seen = await loadSeen();
+        attempts.push(id);
+        seenBeforeAttempt[id] = {
+          first: seen("miami", "urn:oid:first"),
+          second: seen("miami", "urn:oid:second"),
+        };
+        if (id === "second") throw new Error("Notification could not be shown");
+      },
+    });
+
+    const seen = await loadSeen();
+    return {
+      attempts,
+      seenBeforeAttempt,
+      finalSeen: {
+        first: seen("miami", "urn:oid:first"),
+        second: seen("miami", "urn:oid:second"),
+        third: seen("miami", "urn:oid:third"),
+      },
+    };
+  });
+
+  expect(result.attempts).toEqual(["first", "second", "third"]);
+  expect(result.seenBeforeAttempt.second).toEqual({
+    first: 0,
+    second: Infinity,
+  });
+  expect(result.seenBeforeAttempt.third).toEqual({
+    first: 0,
+    second: Infinity,
+  });
+  expect(result.finalSeen).toEqual({
+    first: 0,
+    second: Infinity,
+    third: 0,
+  });
+});
+
 test("says so when the browser cannot check in the background", async ({
   page,
 }, testInfo) => {
@@ -125,6 +199,7 @@ test("turns background alerts on and off", async ({ page, context, baseURL }) =>
   await context.grantPermissions(["notifications"], { origin: baseURL });
   // The browser only allows this for installed apps, so the grant is stubbed.
   await page.addInitScript(() => {
+    localStorage.setItem("5-mins.locations.v1", "[]");
     const tags = new Set();
     Object.assign(PeriodicSyncManager.prototype, {
       register: async (tag) => void tags.add(tag),

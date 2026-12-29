@@ -544,7 +544,14 @@ function renderSummary(shown, worldwide) {
 function selectLocation(id) {
   selectedId = selectedId === id ? null : id;
   // A folded card would hide the alerts the reader just asked to see.
-  if (selectedId) collapsed.delete(id);
+  if (selectedId) {
+    collapsed.delete(id);
+    // render() reads the state back from the cards on the page.
+    const details = locationList.querySelector(
+      `[data-location-id="${CSS.escape(id)}"] [data-location-details]`,
+    );
+    if (details) details.open = true;
+  }
   render();
   const node = locationList.querySelector(`[data-location-id="${CSS.escape(id)}"]`);
   if (node && selectedId) {
@@ -921,12 +928,15 @@ function renderWeather(node, location) {
  * Wires a card up so it can be folded away, and restores the state the reader
  * left it in: every render rebuilds the cards from the template.
  */
-function setupCollapse(node, id) {
+function setupCollapse(node, id, onExpand = () => {}) {
   const details = node.querySelector("[data-location-details]");
   details.open = !collapsed.has(id);
   details.addEventListener("toggle", () => {
+    // Toggle events are queued, so a render may have replaced this card.
+    if (!details.isConnected) return;
     if (details.open) {
       collapsed.delete(id);
+      onExpand();
     } else {
       collapsed.add(id);
     }
@@ -1054,7 +1064,9 @@ function renderLocation(location) {
   renderPeople(node, location, active.length > 0, warning);
   renderGuidance(node, location, active);
   renderAlerts(node, alerts);
-  setupCollapse(node, location.id);
+  setupCollapse(node, location.id, () =>
+    rememberShown(location, localAlerts(location)),
+  );
   locationList.append(node);
 }
 
@@ -1074,6 +1086,17 @@ function renderStaleBanner() {
   if (staleBanner.textContent !== message) staleBanner.textContent = message;
 }
 
+/** A card can be folded or opened before its toggle event has been handled. */
+function syncCollapsed() {
+  for (const card of locationList.querySelectorAll("[data-location-id]")) {
+    if (card.querySelector("[data-location-details]").open) {
+      collapsed.delete(card.dataset.locationId);
+    } else {
+      collapsed.add(card.dataset.locationId);
+    }
+  }
+}
+
 function render() {
   for (const result of results.values()) {
     result.alerts = result.alerts.map((alert) => refreshMergedAlert(alert));
@@ -1087,6 +1110,7 @@ function render() {
   emptyState.hidden = locations.length > 0;
   noMatches.hidden = locations.length === 0 || shown.length > 0;
 
+  syncCollapsed();
   locationList.textContent = "";
   for (const location of shown) {
     renderLocation(location);
@@ -1120,6 +1144,7 @@ function savedResult(location, errors) {
 /** The background check skips alerts the reader has already been shown. */
 function rememberShown(location, alerts) {
   if (document.visibilityState !== "visible") return;
+  if (collapsed.has(location.id)) return;
   if (!matchesFilters(location, filters)) return;
   markAlertsSeen(location, filterAlerts(alerts)).catch(() => {
     // Without IndexedDB there is no background check either.
@@ -1349,7 +1374,7 @@ followOtherTabs(
 
 const backgroundLocations = loadLocationsStrict();
 if (backgroundLocations !== null) {
-  savePlaces(backgroundLocations).catch(() => {
+  savePlaces().catch(() => {
     // Without IndexedDB there is no background check to prepare.
   });
 }

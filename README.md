@@ -304,6 +304,10 @@ and Extreme alerts while no page is open. This uses
 [Periodic Background Sync](https://developer.mozilla.org/docs/Web/API/Web_Periodic_Background_Synchronization_API),
 so the check runs on your device and needs no server.
 
+Save your locations on Setup before enabling background alerts. If the saved
+location list is missing or invalid, 5-Mins keeps any existing background
+watch list rather than replacing it.
+
 | Platform | Background alerts |
 | --- | --- |
 | Chrome or Edge on Android, Windows, macOS and Linux | Yes, once installed. The browser decides when to check: often no more than once or twice a day. |

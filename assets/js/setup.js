@@ -59,7 +59,7 @@ let backgroundSyncSaveGeneration = 0;
 let backgroundSyncSaveQueue = Promise.resolve();
 const BACKGROUND_SYNC_PENDING_KEY = "5-mins.background-sync-pending.v1";
 const BACKGROUND_SYNC_WARNING =
-  "The locations were saved, but the background-alert watch list could not be updated. Check browser storage; a later save will retry.";
+  "The background-alert watch list could not be updated. Check browser storage; it may be out of date. A later save will retry.";
 
 function showError(element, message) {
   element.textContent = message;
@@ -107,22 +107,11 @@ function createBackgroundSyncToken() {
     `sync-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
-function backgroundPlacesSnapshot() {
-  return locations.map(({ id, name, lat, lon, watch }) => ({
-    id,
-    name,
-    lat,
-    lon,
-    watch: { ...watch, hazards: [...watch.hazards] },
-  }));
-}
-
 function persist() {
-  saveLocations(locations);
+  const locationsSaved = saveLocations(locations);
   // A link or QR code on screen would no longer match what is stored.
   hideShare();
   const generation = ++backgroundSyncSaveGeneration;
-  const snapshot = backgroundPlacesSnapshot();
   const token = createBackgroundSyncToken();
   let markerSaved = false;
   try {
@@ -131,9 +120,17 @@ function persist() {
   } catch {
     // Keep the in-page warning even when the browser cannot persist its marker.
   }
+  if (!locationsSaved) {
+    showBackgroundSyncWarning(
+      markerSaved
+        ? BACKGROUND_SYNC_WARNING
+        : `${BACKGROUND_SYNC_WARNING} This warning may not survive a reload because browser storage is unavailable.`,
+    );
+    return;
+  }
   const save = backgroundSyncSaveQueue
     .catch(() => {})
-    .then(() => savePlaces(snapshot));
+    .then(() => savePlaces());
   backgroundSyncSaveQueue = save;
   save.then(
     () => {

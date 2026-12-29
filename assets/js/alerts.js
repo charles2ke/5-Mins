@@ -314,9 +314,9 @@ function nwsReferences(props) {
 function mapWeatherAlerts(payload) {
   const features = Array.isArray(payload?.features) ? payload.features : [];
   const referencesById = new Map();
-  for (const feature of features) {
+  for (const [index, feature] of features.entries()) {
     const props = feature?.properties ?? {};
-    const id = nwsId(props.id || feature?.id);
+    const id = nwsId(props.id || feature?.id || `nws-${index}`);
     if (id) referencesById.set(id, nwsReferences(props));
   }
   const cyclicIds = new Set();
@@ -354,8 +354,8 @@ function mapWeatherAlerts(payload) {
   // An update or cancellation replaces all messages in its explicit reference
   // chain, not only the immediately named message.
   const superseded = new Set(
-    features.flatMap((feature) =>
-      referenceClosure(nwsId(feature?.properties?.id || feature?.id))
+    features.flatMap((feature, index) =>
+      referenceClosure(nwsId(feature?.properties?.id || feature?.id || `nws-${index}`))
     ),
   );
   return features.flatMap((feature, index) => {
@@ -370,7 +370,7 @@ function mapWeatherAlerts(payload) {
         id,
         // Earlier messages of the same warning, so an update is not mistaken
         // for a new alert.
-        ids: [...new Set([id, bareId, ...nwsReferences(props), ...referencedIds])],
+        ids: [...new Set([id, bareId, ...referencedIds])],
         source: "US National Weather Service",
         event: props.event || "Weather alert",
         hazard: hazardFromName(props.event),

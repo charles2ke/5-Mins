@@ -45,24 +45,32 @@ async function checkPlace(place, seenRank, registration) {
   );
 
   for (const alert of fresh) {
-    await registration.showNotification(
-      `${alert.severity}: ${alert.event} — ${place.name}`,
-      {
-        body: [alert.headline, `Source: ${alert.source}`]
-          .filter(Boolean)
-          .join("\n"),
-        // One per alert: a shared tag would let a later, milder alert replace
-        // an extreme one that nobody has read yet.
-        tag: `5-mins-${place.id}-${alert.id}`,
-        renotify: true,
-        requireInteraction: place.watch?.critical === true,
-        icon: new URL("../icons/icon-192.png", import.meta.url).href,
-        timestamp: Date.parse(alert.effective) || Date.now(),
-      },
-    );
+    try {
+      await registration.showNotification(
+        `${alert.severity}: ${alert.event} — ${place.name}`,
+        {
+          body: [alert.headline, `Source: ${alert.source}`]
+            .filter(Boolean)
+            .join("\n"),
+          // One per alert: a shared tag would let a later, milder alert replace
+          // an extreme one that nobody has read yet.
+          tag: `5-mins-${place.id}-${alert.id}`,
+          renotify: true,
+          requireInteraction: place.watch?.critical === true,
+          icon: new URL("../icons/icon-192.png", import.meta.url).href,
+          timestamp: Date.parse(alert.effective) || Date.now(),
+        },
+      );
+      await markSeen(seenEntries(place, [alert]));
+    } catch {
+      // A failed alert must not prevent other alerts from being delivered.
+    }
   }
-  // Only now: a notification that failed to show is tried again next time.
-  if (urgent.length > 0) await markSeen(seenEntries(place, urgent));
+  // Keep refreshing previously seen alerts, but retry failed notifications.
+  const alreadySeen = urgent.filter((alert) => !fresh.includes(alert));
+  if (alreadySeen.length > 0) {
+    await markSeen(seenEntries(place, alreadySeen));
+  }
 }
 
 /** Checks every watched place and notifies about new urgent alerts. */

@@ -58,6 +58,30 @@ test("NWS cyclic references do not hide warnings", async ({ page }) => {
 
   await expect(activeAlerts(page)).toHaveCount(2);
   await expect(activeAlerts(page)).toContainText(["Cycle warning A", "Cycle warning B"]);
+  const ids = await page.evaluate(() => {
+    const entry = JSON.parse(localStorage.getItem("5-mins.alerts.v1")).miami;
+    return entry.alerts.map((alert) => alert.ids);
+  });
+  expect(ids).toEqual([["urn:oid:cycle-a"], ["urn:oid:cycle-b"]]);
+});
+
+test("an NWS update without an identifier retains its direct reference", async ({
+  page,
+}) => {
+  const update = weatherAlert("update", {
+    messageType: "Update",
+    references: [{ identifier: "urn:oid:original" }],
+  });
+  delete update.properties.id;
+  await stub(page, { weather: [update, weatherAlert("original")] });
+  await seed(page, [miami]);
+  await page.goto("/");
+
+  await expect(activeAlerts(page)).toHaveCount(1);
+  const ids = await page.evaluate(() =>
+    JSON.parse(localStorage.getItem("5-mins.alerts.v1")).miami.alerts[0].ids,
+  );
+  expect(ids).toContain("urn:oid:original");
 });
 
 test("explicit sameAs identifiers take priority over fuzzy place and time", async ({

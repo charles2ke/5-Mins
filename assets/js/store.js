@@ -184,12 +184,14 @@ export function loadLocationsStrict(storage) {
   return locations;
 }
 
-export function saveLocations(locations, storage = globalThis.localStorage) {
+/** Returns whether the location list was written to storage. */
+export function saveLocations(locations, storage) {
   try {
-    storage.setItem(STORAGE_KEY, JSON.stringify(locations));
+    const target = storage === undefined ? globalThis.localStorage : storage;
+    target.setItem(STORAGE_KEY, JSON.stringify(locations));
+    return true;
   } catch {
-    // Storage may be unavailable (private mode, quota); the app still works
-    // for the current session.
+    return false;
   }
 }
 

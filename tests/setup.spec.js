@@ -186,6 +186,40 @@ test("keeps a failed background sync warning across reload until another tab syn
   await expect(warning).toBeHidden();
 });
 
+test("keeps the background sync warning when saving the locations fails", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      "5-mins.locations.v1",
+      JSON.stringify([
+        { id: "saved", name: "Saved", lat: 1, lon: 2, people: [] },
+      ]),
+    );
+    const originalSetItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key === "5-mins.locations.v1") {
+        throw new DOMException("Storage is unavailable", "QuotaExceededError");
+      }
+      return originalSetItem.call(this, key, value);
+    };
+  });
+  await page.reload();
+  await addLocation(page, { name: "New", city: "New", country: "Test" });
+
+  const warning = page.locator("#background-sync-warning");
+  await expect(warning).toBeVisible();
+  await expect(warning).toContainText(
+    "background-alert watch list could not be updated",
+  );
+  await expect(warning).toContainText("A later save will retry");
+
+  await page.reload();
+  await expect(warning).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Saved" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "New" })).toHaveCount(0);
+});
+
 test("closes an import preview when locations change in another tab", async ({
   page,
   context,
