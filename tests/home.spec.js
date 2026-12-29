@@ -457,6 +457,7 @@ test("asks every source for the last seven days", async ({ page }) => {
 
   const eonet = new URL(find("https://eonet.gsfc.nasa.gov/"));
   expect(eonet.searchParams.get("days")).toBe("7");
+  expect(eonet.searchParams.get("status")).toBe("all");
 });
 
 test("keeps coordinates within the precision the weather service accepts", async ({

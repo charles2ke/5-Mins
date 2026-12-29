@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import {
   ago,
+  attach,
   gdacsEvent,
   HOUR,
   miami,
@@ -112,6 +113,47 @@ test("EONET earthquakes expire 24 hours after their last report", async ({
   await page.clock.runFor(25 * HOUR);
   await expect(page.locator("[data-alerts] [data-alert]")).toHaveCount(0);
   await expect(page.locator("[data-past-alerts] [data-alert]")).toHaveCount(1);
+});
+
+test("a closed EONET event moves to history and remains in the saved alerts", async ({
+  page,
+}, testInfo) => {
+  const event = {
+    id: "EONET_fire",
+    title: "Wildfire",
+    closed: null,
+    categories: [{ id: "wildfires", title: "Wildfires" }],
+    geometry: [{
+      date: ago(2 * HOUR).toISOString(),
+      type: "Point",
+      coordinates: [-80.3, 25.4],
+    }],
+  };
+  await stub(page);
+  await page.route("https://eonet.gsfc.nasa.gov/**", (route) => {
+    const status = new URL(route.request().url()).searchParams.get("status");
+    return route.fulfill({
+      json: { events: event.closed && status === "open" ? [] : [event] },
+    });
+  });
+  await seed(page, [miami]);
+  await page.goto("/");
+  await expect(page.locator("[data-alerts] [data-alert]")).toContainText("Wildfire");
+
+  event.closed = ago(HOUR).toISOString();
+  await page.getByRole("button", { name: "Refresh alerts" }).click();
+  await expect(page.locator("[data-alerts] [data-alert]")).toHaveCount(0);
+  await expect(page.locator("[data-past-alerts] [data-alert]")).toContainText("Wildfire");
+  await page.locator("[data-history-summary]").click();
+  await expect(page.locator("[data-past-alerts] [data-alert]")).toBeVisible();
+  await attach(page, testInfo, "closed-eonet-history");
+  const saved = await page.evaluate(async () => {
+    const { loadLocations } = await import("/assets/js/store.js");
+    const { loadSavedAlerts } = await import("/assets/js/alert-cache.js");
+    return loadSavedAlerts(loadLocations()[0]).alerts;
+  });
+  expect(saved).toHaveLength(1);
+  expect(saved[0]).toMatchObject({ id: "eonet-EONET_fire", expires: event.closed });
 });
 
 test("the home expiry scheduler ends a recent sighting after its 24-hour window", async ({

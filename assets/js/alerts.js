@@ -278,7 +278,7 @@ function gdacsUrl(now) {
 
 function eonetUrl() {
   const params = new URLSearchParams({
-    status: "open",
+    status: "all",
     days: String(ALERT_WINDOW_DAYS),
   });
   return `${EONET_ENDPOINT}?${params.toString()}`;
