@@ -1,5 +1,6 @@
 import { severityRank } from "./alerts.js";
 import { mergeAlerts, refreshMergedAlert } from "./merge.js";
+import { withStorageLock } from "./storage-lock.js";
 
 /**
  * The alerts of the last successful refresh, kept so an offline reader sees
@@ -107,36 +108,15 @@ export async function saveAlerts(
   // A readwrite IndexedDB transaction serializes localStorage updates across
   // tabs even in browsers without Web Locks.
   try {
-    const db = await new Promise((resolve, reject) => {
-      const request = indexedDB.open("5-mins-alert-cache-lock", 1);
-      request.onupgradeneeded = () => request.result.createObjectStore("locks");
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
+    await withStorageLock("5-mins-alert-cache-lock", "locks", STORAGE_KEY, () => {
+      if (
+        location.id !== query.id ||
+        location.lat !== query.lat ||
+        location.lon !== query.lon ||
+        (location.watch?.radiusKm ?? null) !== query.watch.radiusKm
+      ) return;
+      saveLocked(query, { alerts, asOf, missing, feedCoverage }, storage);
     });
-    try {
-      await new Promise((resolve, reject) => {
-        const transaction = db.transaction("locks", "readwrite");
-        const request = transaction.objectStore("locks").get(STORAGE_KEY);
-        request.onsuccess = () => {
-          try {
-            if (
-              location.id !== query.id ||
-              location.lat !== query.lat ||
-              location.lon !== query.lon ||
-              (location.watch?.radiusKm ?? null) !== query.watch.radiusKm
-            ) return;
-            saveLocked(query, { alerts, asOf, missing, feedCoverage }, storage);
-          } catch {
-            transaction.abort();
-          }
-        };
-        transaction.oncomplete = resolve;
-        transaction.onerror = () => reject(transaction.error);
-        transaction.onabort = () => reject(transaction.error);
-      });
-    } finally {
-      db.close();
-    }
   } catch {
     // Without the lock, retaining the old cache is safer than racing another tab.
   }

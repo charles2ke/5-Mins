@@ -1,4 +1,5 @@
 import { isHazard } from "./hazards.js";
+import { withStorageLock } from "./storage-lock.js";
 
 const STORAGE_KEY = "5-mins.locations.v1";
 const WRITE_LOCK_DB = "5-mins";
@@ -198,53 +199,13 @@ export function saveLocations(locations, storage) {
   }
 }
 
-function openWriteLockDb() {
-  return new Promise((resolve, reject) => {
-    let request;
-    try {
-      request = indexedDB.open(WRITE_LOCK_DB, 1);
-    } catch (error) {
-      reject(error);
-      return;
-    }
-    request.onupgradeneeded = () => {
-      if (!request.result.objectStoreNames.contains(WRITE_LOCK_STORE)) {
-        request.result.createObjectStore(WRITE_LOCK_STORE);
-      }
-    };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-  });
-}
-
 /**
  * Runs a synchronous localStorage update inside a serialized IndexedDB
  * readwrite transaction. The first request callback waits for other tabs'
  * transactions on this store to finish before reading and writing the list.
  */
 async function withCheckInWriteLock(change) {
-  const db = await openWriteLockDb();
-  try {
-    return await new Promise((resolve, reject) => {
-      let result;
-      const transaction = db.transaction(WRITE_LOCK_STORE, "readwrite");
-      const store = transaction.objectStore(WRITE_LOCK_STORE);
-      const request = store.get(CHECK_IN_WRITE_LOCK);
-      request.onsuccess = () => {
-        try {
-          result = change();
-        } catch (error) {
-          transaction.abort();
-          reject(error);
-        }
-      };
-      transaction.oncomplete = () => resolve(result);
-      transaction.onerror = () => reject(transaction.error);
-      transaction.onabort = () => reject(transaction.error);
-    });
-  } finally {
-    db.close();
-  }
+  return withStorageLock(WRITE_LOCK_DB, WRITE_LOCK_STORE, CHECK_IN_WRITE_LOCK, change);
 }
 
 /**

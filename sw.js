@@ -34,6 +34,7 @@ const APP_SHELL = [
   "./assets/js/worldmap.js",
   "./assets/js/pwa.js",
   "./assets/js/store.js",
+  "./assets/js/storage-lock.js",
   "./assets/js/theme.js",
   "./assets/js/transfer.js",
   "./assets/js/vendor/qrcode-generator.js",

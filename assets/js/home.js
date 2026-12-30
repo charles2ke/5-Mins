@@ -62,6 +62,7 @@ const results = new Map();
 const weatherResults = new Map();
 /** Safety check-in persistence errors, shown until the next successful save. */
 const checkInErrors = new Map();
+const unverifiedCheckIns = new Set();
 /**
  * `severity` holds every selected severity key; empty means "all of them".
  * `worldwide` is false while the reader hides the alerts that reach every
@@ -346,7 +347,7 @@ async function syncSafetyCheckIns(
   const sameAlerts =
     reconciled.size === snapshot.size &&
     [...reconciled].every((id) => snapshot.has(id));
-  if (!triggered && sameAlerts) return null;
+  if (!triggered && sameAlerts) return { unchanged: true };
 
   const nextLocation = {
     ...location,
@@ -896,7 +897,7 @@ function renderPeople(node, location, alerting, warning = null) {
 
   for (const person of location.people) {
     const item = personTemplate.content.firstElementChild.cloneNode(true);
-    const checkedIn = Boolean(person.safeAt);
+    const checkedIn = !unverifiedCheckIns.has(location.id) && Boolean(person.safeAt);
     const showSafetyState = checkedIn && alerting;
     item.dataset.safe = showSafetyState ? "true" : "false";
     item.querySelector("[data-person-name]").textContent = person.name;
@@ -911,7 +912,7 @@ function renderPeople(node, location, alerting, warning = null) {
       : "";
 
     const markSafe = item.querySelector("[data-mark-safe]");
-    markSafe.hidden = checkedIn || !alerting;
+    markSafe.hidden = checkedIn || !alerting || unverifiedCheckIns.has(location.id);
     markSafe.setAttribute("aria-label", `I'm safe: ${person.name}`);
     markSafe.addEventListener("click", async () => {
       markSafe.disabled = true;
@@ -1218,7 +1219,7 @@ function renderLocation(location) {
         )} to notify.`,
         `${active.length} active now.`,
       );
-      if (location.people.length > 0) {
+      if (location.people.length > 0 && !unverifiedCheckIns.has(location.id)) {
         messages.push(`${safeCount(location)} marked safe.`);
       }
     }
@@ -1408,17 +1409,25 @@ async function showAlertResult(location, result, alertIdsAtStart, generation, se
     () => refreshIsCurrent(generation, setup),
   );
   if (!refreshIsCurrent(generation, setup)) return;
-  if (checkInSave) {
+  if (checkInSave?.unchanged) {
+    if (unverifiedCheckIns.has(location.id)) {
+      unverifiedCheckIns.delete(location.id);
+      checkInErrors.delete(location.id);
+      syncSavedCheckIns(location);
+    }
+  } else if (checkInSave) {
     if (checkInSave.resolved) {
+      unverifiedCheckIns.delete(location.id);
       checkInErrors.delete(location.id);
       syncSavedCheckIns(location);
     } else {
+      unverifiedCheckIns.add(location.id);
       if (checkInSave.triggered) {
         for (const person of location.people) person.safeAt = null;
       }
       checkInErrors.set(
         location.id,
-        "Could not save the latest safety check-in reset. Check browser storage; saved statuses may be out of date.",
+        "Could not save the latest safety check-in reset. Check browser storage and refresh; safety statuses are unavailable.",
       );
     }
   }
