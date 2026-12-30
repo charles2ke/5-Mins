@@ -692,6 +692,7 @@ function scheduleExpiry() {
   const next = Math.min(
     ...locations
       .flatMap((location) => resultFor(location).alerts)
+      .concat(worldwideAlerts(placeMatches()))
       .flatMap((alert) => [
         nextAlertTransition(alert, now),
         Date.parse(alert.messageExpires),
