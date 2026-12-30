@@ -132,7 +132,12 @@ export async function saveAlerts(
 
 function saveLocked(location, { alerts, asOf, missing, feedCoverage: incoming }, storage) {
   const previous = readAll(storage);
-  const kept = Object.entries(previous);
+  const kept = Object.entries(previous).filter(([, entry]) => {
+    const savedAt = Number.isFinite(timeValue(entry?.coverageAsOf))
+      ? entry.coverageAsOf
+      : entry?.asOf;
+    return Date.now() - timeValue(savedAt) <= MAX_AGE_MS;
+  });
   const earlier = loadSavedAlerts(location, storage);
   const priorEntry = earlier ? previous[location.id] : null;
   const priorDefault = Number.isFinite(timeValue(priorEntry?.coverageAsOf))
