@@ -98,6 +98,12 @@ export async function saveAlerts(
   locations,
   storage = globalThis.localStorage,
 ) {
+  const query = {
+    id: location.id,
+    lat: location.lat,
+    lon: location.lon,
+    watch: { radiusKm: location.watch?.radiusKm ?? null },
+  };
   // A readwrite IndexedDB transaction serializes localStorage updates across
   // tabs even in browsers without Web Locks.
   try {
@@ -113,7 +119,13 @@ export async function saveAlerts(
         const request = transaction.objectStore("locks").get(STORAGE_KEY);
         request.onsuccess = () => {
           try {
-            saveLocked(location, { alerts, asOf, missing, feedCoverage }, storage);
+            if (
+              location.id !== query.id ||
+              location.lat !== query.lat ||
+              location.lon !== query.lon ||
+              (location.watch?.radiusKm ?? null) !== query.watch.radiusKm
+            ) return;
+            saveLocked(query, { alerts, asOf, missing, feedCoverage }, storage);
           } catch {
             transaction.abort();
           }
