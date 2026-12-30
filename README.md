@@ -1,5 +1,7 @@
 # 5-Mins
 
+[![Sponsor](https://img.shields.io/badge/Sponsor-charles2ke-ea4aaa?logo=githubsponsors)](https://github.com/sponsors/charles2ke)
+
 Provide users an alert before a catastrophe or disaster. The crucial minutes to save lives. 
 
 **Live site:** <https://charles2ke.github.io/5-Mins/>
