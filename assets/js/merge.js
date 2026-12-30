@@ -46,7 +46,13 @@ function matchScore(a, b) {
   if (!a.effective || !b.effective) return null;
 
   const gap = timeGap(a, b);
-  if (gap > rule.slackMs) return null;
+  const endsBefore = (alert, other) =>
+    Number.isFinite(timeValue(alert.expires)) &&
+    timeValue(alert.expires) < timeValue(other.effective);
+  if (
+    gap > rule.slackMs ||
+    (a.hazard !== "earthquake" && (endsBefore(a, b) || endsBefore(b, a)))
+  ) return null;
   const km = distanceKm(
     a.position.lat,
     a.position.lon,
