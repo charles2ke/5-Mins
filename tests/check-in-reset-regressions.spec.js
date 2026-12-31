@@ -256,7 +256,9 @@ test("failed safety check-in stays unchanged and reports the storage failure", a
   };
   await stub(page, { weather: [weatherAlert("active")] });
   await seed(page, [place]);
-  await page.addInitScript(() => {
+  await page.goto("/");
+  await expect(activeAlerts(page)).toHaveCount(1);
+  await page.evaluate(() => {
     Object.defineProperty(indexedDB, "open", {
       configurable: true,
       value: () => {
@@ -264,8 +266,6 @@ test("failed safety check-in stays unchanged and reports the storage failure", a
       },
     });
   });
-  await page.goto("/");
-  await expect(activeAlerts(page)).toHaveCount(1);
   await page.getByRole("button", { name: "I'm safe: Ada Lovelace" }).click();
 
   await expect(page.locator("[data-safety-summary]")).toContainText(

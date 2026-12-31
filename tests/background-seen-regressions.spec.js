@@ -60,13 +60,14 @@ test("deduplicates in-flight seen writes without losing a more urgent rank", asy
       if (key === "seen") seenWrites += 1;
       return originalPut.call(this, value, key);
     };
+    const now = Date.now();
     const alert = (id, severity) => ({
       ids: [`urn:oid:${id}`],
       severity,
       hazard: "storm",
       area: "Miami-Dade",
-      effective: new Date().toISOString(),
-      expires: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+      effective: new Date(now).toISOString(),
+      expires: new Date(now + 60 * 60 * 1000).toISOString(),
     });
     const place = { id: "miami", watch: { hazards: ["storm"] } };
     const readRanks = () =>
@@ -156,6 +157,240 @@ test("retrying a periodic refresh preserves a failed severity escalation", async
     }
   });
   expect(rank).toBe(0);
+});
+
+test("notifies when a seen warning becomes active again after an extension expires", async ({
+  page,
+}) => {
+  const start = Date.now();
+  const hour = 60 * 60 * 1000;
+  const makeExtension = (sentAt, expiresAt) =>
+    weatherAlert("reactivated-extension", {
+      sent: sentAt === null ? null : new Date(sentAt).toISOString(),
+      effective: new Date(start).toISOString(),
+      expires: new Date(expiresAt).toISOString(),
+    });
+  const feeds = await stub(page, {
+    weather: [makeExtension(null, start + 3 * hour)],
+  });
+  await page.goto("/setup.html");
+
+  const firstAttempts = await page.evaluate(async ({ start, hour }) => {
+    const originalNow = Date.now;
+    let now = start;
+    Date.now = () => now;
+    try {
+      localStorage.setItem(
+        "5-mins.locations.v1",
+        JSON.stringify([{
+          id: "miami",
+          name: "Miami home",
+          lat: 25.7617,
+          lon: -80.1918,
+          watch: { hazards: ["storm"] },
+        }]),
+      );
+      const { savePlaces } = await import("/assets/js/watch-db.js");
+      const { checkPlaces, markAlertsSeen } = await import("/assets/js/background.js");
+      await savePlaces();
+
+      const place = { id: "miami", watch: { hazards: ["storm"] } };
+      await markAlertsSeen(place, [{
+        ids: ["urn:oid:reactivated-extension"],
+        severity: "Extreme",
+        hazard: "storm",
+        effective: new Date(start).toISOString(),
+        expires: new Date(start + hour).toISOString(),
+      }]);
+
+      now = start + hour / 2;
+      const notifications = [];
+      await checkPlaces({
+        showNotification: async (title) => notifications.push(title),
+      });
+      return notifications;
+    } finally {
+      Date.now = originalNow;
+    }
+  }, { start, hour });
+
+  const continuityAttempts = await page.evaluate(async ({ start, hour }) => {
+    const originalNow = Date.now;
+    Date.now = () => start + 2 * hour;
+    try {
+      const { checkPlaces } = await import("/assets/js/background.js");
+      const notifications = [];
+      await checkPlaces({
+        showNotification: async (title) => notifications.push(title),
+      });
+      return notifications;
+    } finally {
+      Date.now = originalNow;
+    }
+  }, { start, hour });
+
+  feeds.weather = [makeExtension(start + 4 * hour, start + 5 * hour)];
+  const resumedAttempts = await page.evaluate(async ({ start, hour }) => {
+    const originalNow = Date.now;
+    Date.now = () => start + 4 * hour;
+    try {
+      const { checkPlaces } = await import("/assets/js/background.js");
+      const notifications = [];
+      await checkPlaces({
+        showNotification: async (title) => notifications.push(title),
+      });
+      return notifications;
+    } finally {
+      Date.now = originalNow;
+    }
+  }, { start, hour });
+
+  expect(firstAttempts).toEqual([]);
+  expect(continuityAttempts).toEqual([]);
+  expect(resumedAttempts).toEqual([
+    "Extreme: Hurricane Warning — Miami home",
+  ]);
+});
+
+test("notifies when a new same-severity ID references an expired warning", async ({
+  page,
+}) => {
+  const start = Date.now();
+  const hour = 60 * 60 * 1000;
+  await stub(page, {
+    weather: [weatherAlert("new-id", {
+      sent: new Date(start + 2 * hour).toISOString(),
+      effective: new Date(start + 2 * hour).toISOString(),
+      expires: new Date(start + 3 * hour).toISOString(),
+      references: [{ identifier: "urn:oid:old-id" }],
+    })],
+  });
+  await page.goto("/setup.html");
+
+  const attempts = await page.evaluate(async ({ start, hour }) => {
+    const originalNow = Date.now;
+    let now = start;
+    Date.now = () => now;
+    try {
+      localStorage.setItem(
+        "5-mins.locations.v1",
+        JSON.stringify([{
+          id: "miami",
+          name: "Miami home",
+          lat: 25.7617,
+          lon: -80.1918,
+          watch: { hazards: ["storm"] },
+        }]),
+      );
+      const { savePlaces } = await import("/assets/js/watch-db.js");
+      const { checkPlaces, markAlertsSeen } = await import("/assets/js/background.js");
+      await savePlaces();
+      await markAlertsSeen(
+        { id: "miami", watch: { hazards: ["storm"] } },
+        [{
+          ids: ["urn:oid:old-id"],
+          severity: "Extreme",
+          hazard: "storm",
+          expires: new Date(start + hour).toISOString(),
+          updated: new Date(start).toISOString(),
+        }],
+      );
+
+      now = start + 2 * hour;
+      const notifications = [];
+      await checkPlaces({
+        showNotification: async (title) => notifications.push(title),
+      });
+      return notifications;
+    } finally {
+      Date.now = originalNow;
+    }
+  }, { start, hour });
+
+  expect(attempts).toEqual([
+    "Extreme: Hurricane Warning — Miami home",
+  ]);
+});
+
+test("resets the seen severity for a new period and retains open-ended periods", async ({
+  page,
+}) => {
+  await page.goto("/setup.html");
+  const result = await page.evaluate(async () => {
+    const originalNow = Date.now;
+    const start = originalNow();
+    let now = start;
+    Date.now = () => now;
+    try {
+      const { loadSeen, markSeen } = await import("/assets/js/watch-db.js");
+      const readRank = async (id, updatedAt) =>
+        (await loadSeen())("miami", id, new Date(updatedAt).toISOString());
+
+      await markSeen([["miami", "period", 0, start + 60 * 60 * 1000, start]]);
+      now = start + 2 * 60 * 60 * 1000;
+      await markSeen([["miami", "period", 2, start + 3 * 60 * 60 * 1000, now]]);
+      const newPeriodRank = await readRank("period", now);
+      now += 10 * 60 * 1000;
+      await markSeen([["miami", "period", 1, start + 3 * 60 * 60 * 1000, now]]);
+      const escalatedRank = await readRank("period", now);
+
+      await markSeen([["miami", "open-period", 0, start + 60 * 60 * 1000, start]]);
+      now = start + 2 * 60 * 60 * 1000;
+      await markSeen([["miami", "open-period", 2, Number.POSITIVE_INFINITY, now]]);
+      const openPeriodRank = await readRank("open-period", now);
+      now += 2 * 24 * 60 * 60 * 1000;
+      const stillOpenRank = await readRank("open-period", now);
+      return { newPeriodRank, escalatedRank, openPeriodRank, stillOpenRank };
+    } finally {
+      Date.now = originalNow;
+    }
+  });
+
+  expect(result).toEqual({
+    newPeriodRank: 2,
+    escalatedRank: 1,
+    openPeriodRank: 2,
+    stillOpenRank: 2,
+  });
+});
+
+test("ignores stale prior-period seen writes before a new-period escalation", async ({
+  page,
+}) => {
+  await page.goto("/setup.html");
+  const result = await page.evaluate(async () => {
+    const originalNow = Date.now;
+    const start = originalNow();
+    let now = start;
+    Date.now = () => now;
+    try {
+      const { loadSeen, markSeen } = await import("/assets/js/watch-db.js");
+      const endOfOldPeriod = start + 60 * 60 * 1000;
+      const endOfNewPeriod = start + 3 * 60 * 60 * 1000;
+      await markSeen([["miami", "stale-period", 0, endOfOldPeriod, start]]);
+      now = start + 2 * 60 * 60 * 1000;
+      await markSeen([["miami", "stale-period", 2, endOfNewPeriod, now]]);
+      await markSeen([["miami", "stale-period", 0, endOfOldPeriod]]);
+      const rankAfterStaleWrite = (await loadSeen())(
+        "miami",
+        "stale-period",
+        new Date(now).toISOString(),
+      );
+
+      now += 10 * 60 * 1000;
+      await markSeen([["miami", "stale-period", 1, endOfNewPeriod, now]]);
+      const rankAfterEscalation = (await loadSeen())(
+        "miami",
+        "stale-period",
+        new Date(now).toISOString(),
+      );
+      return { rankAfterStaleWrite, rankAfterEscalation };
+    } finally {
+      Date.now = originalNow;
+    }
+  });
+
+  expect(result).toEqual({ rankAfterStaleWrite: 2, rankAfterEscalation: 1 });
 });
 
 test("does not notify an alert marked seen while feed requests are pending", async ({

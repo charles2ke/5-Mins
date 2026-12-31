@@ -19,6 +19,7 @@ import {
   followOtherTabs,
   loadLocations,
   loadLocationsStrict,
+  reconcileCheckInAlerts,
   saveCheckIns,
 } from "./store.js";
 import { drawGraticule, drawLand, drawMarkers } from "./worldmap.js";
@@ -313,19 +314,13 @@ function syncSavedCheckIns(location) {
   const fresh = loadLocations().find(({ id }) => id === location.id);
   if (!fresh) return null;
   location.alertIds = fresh.alertIds;
+  location.alertValidity = fresh.alertValidity;
+  location.alertsAsOf = fresh.alertsAsOf;
   for (const person of location.people) {
     const saved = fresh.people.find(({ id }) => id === person.id);
     if (saved) person.safeAt = saved.safeAt;
   }
   return fresh;
-}
-
-/** Ids that are only known from alerts that are no longer active. */
-function endedAlertIds(alerts) {
-  const active = new Set(activeAlerts(alerts).flatMap((alert) => alert.ids));
-  return new Set(
-    alerts.flatMap((alert) => alert.ids).filter((id) => !active.has(id)),
-  );
 }
 
 /**
@@ -336,21 +331,14 @@ async function retireEndedWarnings(location) {
   if (retiringWarnings.has(location.id) || unverifiedCheckIns.has(location.id)) {
     return;
   }
-  const ended = endedAlertIds(localAlerts(location));
-  if (!location.alertIds.some((id) => ended.has(id))) return;
+  if (!location.alertIds.some((id) =>
+    Number.isFinite(location.alertValidity?.[id]) &&
+    location.alertValidity[id] <= Date.now(),
+  )) return;
 
   retiringWarnings.add(location.id);
   try {
-    const stored = loadLocations().find(({ id }) => id === location.id);
-    if (!stored) return;
-    const saved = await saveCheckIns(
-      { ...stored, alertIds: stored.alertIds.filter((id) => !ended.has(id)) },
-      globalThis.localStorage,
-      null,
-      false,
-      true,
-      stored.alertIds,
-    );
+    const saved = await reconcileCheckInAlerts(location.id);
     // A failed write is tried again on the next render.
     if (saved) syncSavedCheckIns(location);
   } finally {
@@ -360,56 +348,27 @@ async function retireEndedWarnings(location) {
 
 async function syncSafetyCheckIns(
   location,
-  { alerts, errors, alertIdsAtStart },
+  { alerts, errors, alertIdsAtStart, asOf },
   isStillCurrent,
 ) {
-  // Only active warnings are remembered: one first seen after it ended must
-  // still reset the check-ins if it becomes active.
-  const current = new Set(activeAlerts(alerts).flatMap((alert) => alert.ids));
-  const ended = endedAlertIds(alerts);
   if (alerts.length === 0 && errors.length > 0) return null;
-
-  const snapshot = new Set(
-    Array.isArray(alertIdsAtStart) ? alertIdsAtStart : location.alertIds,
-  );
-  const freshLocation = loadLocations().find(({ id }) => id === location.id);
-  const known = new Set(
-    freshLocation ? freshLocation.alertIds : [...snapshot],
-  );
-  // An updated or merged alert carries the ids it was known by before.
-  const resetAlertGroups = activeAlerts(alerts)
-    .filter((alert) => alert.ids.every((id) => !known.has(id)))
-    .map((alert) => alert.ids);
-  const triggered = resetAlertGroups.length > 0;
-
-  const next = errors.length > 0
-    ? new Set([...known, ...current].filter((id) => !ended.has(id)))
-    : current;
-  const reconciled = new Set(next);
-  for (const id of known) {
-    if (!snapshot.has(id)) reconciled.add(id);
-  }
-  const sameAlerts =
-    reconciled.size === snapshot.size &&
-    [...reconciled].every((id) => snapshot.has(id));
-  if (!triggered && sameAlerts) return { unchanged: true };
-
-  const nextLocation = {
-    ...location,
-    alertIds: [...reconciled],
-    people: location.people.map((person) => ({ ...person })),
-  };
-  const resolved = await saveCheckIns(
-    nextLocation,
-    globalThis.localStorage,
-    null,
-    triggered,
-    true,
-    [...snapshot],
-    resetAlertGroups,
+  const resolved = await reconcileCheckInAlerts(
+    location.id,
+    {
+      groups: alerts.map((alert) => {
+        const until = activeUntil(alert);
+        return {
+          ids: alert.ids,
+          until: until === Infinity ? null : Number.isFinite(until) ? until : 0,
+        };
+      }),
+      partial: errors.length > 0,
+      alertIdsAtStart: alertIdsAtStart ?? location.alertIds,
+      asOf: Date.parse(asOf) || 0,
+    },
     isStillCurrent,
   );
-  return { resolved, triggered };
+  return { resolved };
 }
 
 /* ---------------------------------------------------------------- filters */
@@ -1451,26 +1410,18 @@ async function showAlertResult(location, result, alertIdsAtStart, generation, se
       ).shown,
       errors: result.errors,
       alertIdsAtStart,
+      asOf: result.asOf,
     },
     () => refreshIsCurrent(generation, setup),
   );
   if (!refreshIsCurrent(generation, setup)) return;
-  if (checkInSave?.unchanged) {
-    if (unverifiedCheckIns.has(location.id)) {
-      unverifiedCheckIns.delete(location.id);
-      checkInErrors.delete(location.id);
-      syncSavedCheckIns(location);
-    }
-  } else if (checkInSave) {
+  if (checkInSave) {
     if (checkInSave.resolved) {
       unverifiedCheckIns.delete(location.id);
       checkInErrors.delete(location.id);
       syncSavedCheckIns(location);
     } else {
       unverifiedCheckIns.add(location.id);
-      if (checkInSave.triggered) {
-        for (const person of location.people) person.safeAt = null;
-      }
       checkInErrors.set(
         location.id,
         "Could not save the latest safety check-in reset. Check browser storage and refresh; safety statuses are unavailable.",
@@ -1486,6 +1437,20 @@ async function loadAlertsFor(location, generation, setup) {
   results.set(location.id, { status: "loading", alerts: [], errors: [] });
   const alertIdsAtStart = [...(location.alertIds ?? [])];
   try {
+    // Older installs have IDs but no validity metadata. Recover the previous
+    // period before a fresh response replaces the saved alert components.
+    const previous = loadSavedAlerts(location);
+    if (location.alertsAsOf === undefined && previous) {
+      await syncSafetyCheckIns(location, {
+        alerts: applyThresholds(
+          previous.alerts.filter((alert) => !isWorldwideAlert(alert)),
+          location.watch,
+        ).shown,
+        errors: ["Saved coverage may be incomplete"],
+        alertIdsAtStart,
+        asOf: previous.asOf,
+      }, () => refreshIsCurrent(generation, setup));
+    }
     // A snapshot: another tab can change the location while the feeds answer.
     const { lat, lon, watch } = location;
     const {
@@ -1495,6 +1460,7 @@ async function loadAlertsFor(location, generation, setup) {
       failed,
       noaaCompletionOrder,
       feedCoverage,
+      feedOrder,
     } = await fetchAlerts({
       lat,
       lon,
@@ -1506,7 +1472,7 @@ async function loadAlertsFor(location, generation, setup) {
       return;
     }
     const asOf = new Date().toISOString();
-    await saveAlerts(location, { alerts, asOf, missing, feedCoverage }, locations);
+    await saveAlerts(location, { alerts, asOf, missing, feedCoverage, feedOrder }, locations);
     if (!refreshIsCurrent(generation, setup)) return;
     await showAlertResult(location, {
       status: "ready",

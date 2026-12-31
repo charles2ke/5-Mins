@@ -79,23 +79,107 @@ function seenKey(placeId, alertId) {
   return `${placeId}|${alertId}`;
 }
 
-/** Remembers `[placeId, alertId, rank]` entries; a lower rank is worse. */
+function startsNewPeriod(activeUntil, updatedAt, now) {
+  return (
+    Number.isFinite(activeUntil) &&
+    activeUntil <= now &&
+    (updatedAt === undefined || updatedAt >= activeUntil)
+  );
+}
+
+function isStalePriorPeriod(previous, activeUntil, now) {
+  return (
+    Number.isFinite(activeUntil) &&
+    activeUntil <= now &&
+    (previous?.activeUntil === Number.POSITIVE_INFINITY ||
+      (Number.isFinite(previous?.activeUntil) &&
+        previous.activeUntil > now &&
+        activeUntil < previous.activeUntil))
+  );
+}
+
+/**
+ * Remembers `[placeId, alertId, rank, activeUntil, updatedAt]` entries. Older
+ * callers may still provide only the first three values.
+ */
 export function markSeen(entries, now = Date.now()) {
   return update("seen", (seen) => {
     const next = new Map(
       [...(seen ?? [])].filter(([, entry]) => now - entry.at < SEEN_MAX_AGE_MS),
     );
-    for (const [placeId, alertId, rank] of entries) {
+    for (const [placeId, alertId, rank, activeUntil, updatedAt] of entries) {
       const key = seenKey(placeId, alertId);
-      next.set(key, { rank: Math.min(rank, next.get(key)?.rank ?? rank), at: now });
+      const previous = next.get(key);
+      if (isStalePriorPeriod(previous, activeUntil, now)) continue;
+      const hasPeriodData =
+        activeUntil !== undefined || updatedAt !== undefined;
+      const newPeriod =
+        previous &&
+        hasPeriodData &&
+        startsNewPeriod(previous.activeUntil, updatedAt, now);
+      const newerSnapshot =
+        newPeriod ||
+        (hasPeriodData &&
+          (updatedAt === undefined
+            ? previous?.updatedAt === undefined
+            : previous?.updatedAt === undefined ||
+              updatedAt >= previous.updatedAt));
+      next.set(key, {
+        rank: previous
+          ? newPeriod
+            ? rank
+            : Math.min(rank, previous.rank)
+          : rank,
+        at: now,
+        ...(newerSnapshot && activeUntil !== undefined
+          ? { activeUntil }
+          : previous?.activeUntil !== undefined
+            ? { activeUntil: previous.activeUntil }
+            : {}),
+        ...(newerSnapshot && updatedAt !== undefined
+          ? { updatedAt }
+          : previous?.updatedAt !== undefined
+            ? { updatedAt: previous.updatedAt }
+            : {}),
+      });
     }
     return next;
   });
 }
 
-/** Returns `(placeId, alertId) => rank`, `Infinity` when never seen. */
+/** Returns `(placeId, alertId, updated) => rank`, `Infinity` when unseen. */
 export async function loadSeen() {
   const seen = await update("seen", (value) => value ?? new Map());
-  return (placeId, alertId) =>
-    seen.get(seenKey(placeId, alertId))?.rank ?? Number.POSITIVE_INFINITY;
+  return (placeId, alertId, updated) => {
+    const entry = seen.get(seenKey(placeId, alertId));
+    const updatedAt = Date.parse(updated);
+    if (
+      entry &&
+      startsNewPeriod(
+        entry.activeUntil,
+        Number.isFinite(updatedAt) ? updatedAt : undefined,
+        Date.now(),
+      )
+    ) {
+      return Number.POSITIVE_INFINITY;
+    }
+    return entry?.rank ?? Number.POSITIVE_INFINITY;
+  };
+}
+
+/** Orders feed completions across tabs and service workers, independently of time. */
+export async function nextCoverageOrder() {
+  let timer;
+  try {
+    return await Promise.race([
+      update("coverage-order", (order) =>
+        Number.isSafeInteger(order) && order >= 0 ? order + 1 : 1,
+      ),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Coverage order timed out.")), 3000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }

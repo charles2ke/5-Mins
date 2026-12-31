@@ -4,6 +4,7 @@ import {
   hazardFromName,
 } from "./hazards.js";
 import { mergeAlerts } from "./merge.js";
+import { nextCoverageOrder } from "./watch-db.js";
 
 const NWS_ENDPOINT = "https://api.weather.gov/alerts";
 const USGS_ENDPOINT = "https://earthquake.usgs.gov/fdsnws/event/1/query";
@@ -743,14 +744,19 @@ export async function fetchAlerts(
     sources.map(async (source) => {
       try {
         const payload = await fetchJson(source.url, fetchImpl);
+        // Capture wall time before waiting for the cross-context counter.
+        const coverageAsOf = Date.now();
+        const order = nextCoverageOrder().catch(() => undefined);
         const noaaCompletionOrder =
           source.name === NOAA_SOURCE_NAME ? ++noaaFetchCompletionOrder : null;
         const alerts = source.map(payload, context);
+        const coverageOrder = await order;
         return {
           alerts,
           error: null,
           // Wall clock: a monotonic timer can fall behind while asleep.
-          coverageAsOf: Date.now(),
+          coverageAsOf,
+          coverageOrder,
           noaaCompletionOrder,
         };
       } catch (error) {
@@ -800,6 +806,13 @@ export async function fetchAlerts(
         : [],
     ),
   );
+  const feedOrder = Object.fromEntries(
+    sources.flatMap((source, index) =>
+      results[index].error === null && Number.isSafeInteger(results[index].coverageOrder)
+        ? [[source.name, results[index].coverageOrder]]
+        : [],
+    ),
+  );
   return {
     alerts,
     errors,
@@ -807,6 +820,7 @@ export async function fetchAlerts(
     failed: missing.length === sources.length,
     noaaCompletionOrder,
     feedCoverage,
+    feedOrder,
   };
 }
 

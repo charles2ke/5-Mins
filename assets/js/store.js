@@ -97,6 +97,14 @@ export function normaliseLocation(input) {
     alertIds: Array.isArray(input.alertIds)
       ? input.alertIds.filter((id) => typeof id === "string")
       : [],
+    ...(Number.isFinite(input.alertsAsOf) ? {
+      alertsAsOf: input.alertsAsOf,
+      alertValidity: Object.fromEntries(
+        Object.entries(input.alertValidity ?? {}).filter(([id, until]) =>
+          typeof id === "string" && (until === null || Number.isFinite(until)),
+        ),
+      ),
+    } : {}),
   };
 }
 
@@ -209,6 +217,67 @@ async function withCheckInWriteLock(change) {
 }
 
 /**
+ * Reconciles active periods under the same lock as check-ins. A null end means
+ * the source still lists the event as open. Retirement uses shared validity,
+ * never a tab's older feed snapshot.
+ */
+export async function reconcileCheckInAlerts(
+  locationId,
+  result = null,
+  isStillCurrent = null,
+  storage = globalThis.localStorage,
+) {
+  const snapshot = result ? structuredClone(result) : null;
+  try {
+    return await withCheckInWriteLock(() => {
+      if (isStillCurrent && !isStillCurrent()) return null;
+      const locations = loadLocations(storage);
+      const target = locations.find(({ id }) => id === locationId);
+      if (!target) return null;
+      const before = JSON.stringify(target);
+      const now = Date.now();
+      const validity = target.alertValidity ?? {};
+      const known = new Set(target.alertIds.filter((id) =>
+        !Object.hasOwn(validity, id) || validity[id] === null || validity[id] > now,
+      ));
+      target.alertIds = [...known];
+      if (snapshot && snapshot.asOf >= (target.alertsAsOf ?? -Infinity)) {
+        const active = snapshot.groups.filter(({ until }) => until === null || until > now);
+        const triggered = active.some(({ ids }) => ids.every((id) => !known.has(id)));
+        if (triggered) {
+          for (const person of target.people) person.safeAt = null;
+        }
+        const current = new Set(active.flatMap(({ ids }) => ids));
+        const baseline = new Set(snapshot.alertIdsAtStart);
+        const ended = new Set(snapshot.groups
+          .filter(({ until }) => until !== null && until <= now)
+          .flatMap(({ ids }) => ids)
+          .filter((id) => !current.has(id)));
+        // Preserve additions another tab made after this refresh began.
+        for (const id of known) {
+          if ((snapshot.partial || !baseline.has(id)) && !ended.has(id)) current.add(id);
+        }
+        target.alertIds = [...current];
+        target.alertValidity = Object.fromEntries(
+          [...current].filter((id) => Object.hasOwn(validity, id))
+            .map((id) => [id, validity[id]]),
+        );
+        for (const id of new Set(active.flatMap((group) => group.ids))) {
+          const ends = active.filter((group) => group.ids.includes(id))
+            .map(({ until }) => until);
+          target.alertValidity[id] = ends.includes(null) ? null : Math.max(...ends);
+        }
+        target.alertsAsOf = snapshot.asOf;
+      }
+      if (JSON.stringify(target) === before) return target;
+      return saveLocations(locations, storage) ? target : null;
+    });
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Stores only what the home page changes about a location: the alerts seen and
  * who is safe. The rest is read again first, so a page that has been open for
  * a while never undoes what was set up or imported in another tab. The
@@ -299,7 +368,7 @@ export async function saveCheckIns(
 
 function setupOf(locations) {
   return JSON.stringify(locations, (key, value) =>
-    key === "alertIds" || key === "safeAt" ? undefined : value,
+    ["alertIds", "safeAt", "alertValidity", "alertsAsOf"].includes(key) ? undefined : value,
   );
 }
 

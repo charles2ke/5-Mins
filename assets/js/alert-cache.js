@@ -92,10 +92,12 @@ export function loadSavedAlerts(location, storage = globalThis.localStorage) {
  * `missing` names the feeds that did not answer. What was saved from them
  * earlier is kept, so a warning is not lost because its feed failed once.
  * `asOf` is the oldest retained feed coverage, including empty responses.
+ * `feedOrder` breaks equal coverage times by cross-context completion order;
+ * legacy snapshots without an order use serialized save order instead.
  */
 export async function saveAlerts(
   location,
-  { alerts, asOf, missing = [], feedCoverage = {} },
+  { alerts, asOf, missing = [], feedCoverage = {}, feedOrder = {} },
   locations,
   storage = globalThis.localStorage,
 ) {
@@ -115,14 +117,14 @@ export async function saveAlerts(
         location.lon !== query.lon ||
         (location.watch?.radiusKm ?? null) !== query.watch.radiusKm
       ) return;
-      saveLocked(query, { alerts, asOf, missing, feedCoverage }, storage);
+      saveLocked(query, { alerts, asOf, missing, feedCoverage, feedOrder }, storage);
     });
   } catch {
     // Without the lock, retaining the old cache is safer than racing another tab.
   }
 }
 
-function saveLocked(location, { alerts, asOf, missing, feedCoverage: incoming }, storage) {
+function saveLocked(location, { alerts, asOf, missing, feedCoverage: incoming, feedOrder: incomingOrder }, storage) {
   const previous = readAll(storage);
   const kept = Object.entries(previous).filter(([, entry]) => {
     const savedAt = Number.isFinite(timeValue(entry?.coverageAsOf))
@@ -136,10 +138,15 @@ function saveLocked(location, { alerts, asOf, missing, feedCoverage: incoming },
     ? priorEntry.coverageAsOf
     : earlier?.asOf;
   const older = Object.entries(incoming)
-    .filter(([name, time]) =>
-      earlier && !earlier.missing.includes(name) &&
-      timeValue(time) <= timeValue(priorEntry?.feedCoverage?.[name] ?? priorDefault),
-    )
+    .filter(([name, time]) => {
+      if (!earlier || earlier.missing.includes(name)) return false;
+      const priorTime = timeValue(priorEntry?.feedCoverage?.[name] ?? priorDefault);
+      return timeValue(time) < priorTime ||
+        (timeValue(time) === priorTime &&
+          Number.isSafeInteger(incomingOrder[name]) &&
+          Number.isSafeInteger(priorEntry?.feedOrder?.[name]) &&
+          incomingOrder[name] < priorEntry.feedOrder[name]);
+    })
     .map(([name]) => name);
   missing = [...new Set([...missing, ...older])];
   const carried = (earlier?.alerts ?? []).flatMap((alert) =>
@@ -198,6 +205,14 @@ function saveLocked(location, { alerts, asOf, missing, feedCoverage: incoming },
       feedCoverage[name] = time;
     }
   }
+  const feedOrder = Object.fromEntries(
+    Object.keys(feedCoverage).flatMap((name) => {
+      const order = missing.includes(name)
+        ? priorEntry?.feedOrder?.[name]
+        : incomingOrder[name];
+      return Number.isSafeInteger(order) ? [[name, order]] : [];
+    }),
+  );
   const oldest = [asOf, ...Object.values(feedCoverage)].reduce((a, b) =>
     timeValue(a) <= timeValue(b) ? a : b,
   );
@@ -208,6 +223,7 @@ function saveLocked(location, { alerts, asOf, missing, feedCoverage: incoming },
     asOf: typeof oldest === "number" ? new Date(oldest).toISOString() : oldest,
     coverageAsOf: asOf,
     feedCoverage,
+    feedOrder,
     missing: missingFromCache,
     lat: location.lat,
     lon: location.lon,

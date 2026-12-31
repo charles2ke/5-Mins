@@ -267,6 +267,7 @@ test("does not revive an event that GDACS ended", async ({ page }) => {
     id,
     title: "Tropical cyclone",
     closed: null,
+    sources: [{ id: "GDACS", url: "https://www.gdacs.org/report.aspx?eventtype=TC&eventid=41" }],
     categories: [{ id: "severeStorms", title: "Severe Storms" }],
     geometry: [
       {

@@ -211,3 +211,87 @@ test("cross-tab saves retain newer per-feed snapshots and other locations", asyn
   expect(result.extra).not.toBeNull();
   await other.close();
 });
+
+test("equal feed coverage uses the serialized save order as its tie-breaker", async ({ page }) => {
+  await page.goto("/setup.html");
+  const result = await page.evaluate(async () => {
+    const { loadSavedAlerts, saveAlerts } = await import("/assets/js/alert-cache.js");
+    const location = { id: "equal-coverage", lat: 25, lon: -80 };
+    const now = Date.now();
+    const report = (headline) => ({
+      source: "Feed A", id: headline, headline, severity: "Severe", hazard: "storm",
+    });
+    const save = (headline, coverage) => saveAlerts(location, {
+      alerts: [report(headline)],
+      asOf: now + 2,
+      feedCoverage: { "Feed A": coverage },
+    }, [location]);
+
+    await save("first response", now);
+    await save("equal-time response", now);
+    const equal = loadSavedAlerts(location);
+    await save("older response", now - 1);
+    const afterOlder = loadSavedAlerts(location);
+    await saveAlerts(location, {
+      alerts: [], asOf: now + 3, feedCoverage: { "Feed A": now },
+    }, [location]);
+    return { equal, afterOlder, afterEmpty: loadSavedAlerts(location) };
+  });
+
+  expect(result.equal.alerts.map(({ headline }) => headline)).toEqual(["equal-time response"]);
+  expect(result.afterOlder.alerts.map(({ headline }) => headline)).toEqual(["equal-time response"]);
+  expect(result.afterOlder.feedCoverage["Feed A"]).toBe(result.equal.feedCoverage["Feed A"]);
+  expect(result.afterEmpty.alerts).toEqual([]);
+});
+
+test("equal-time cross-tab completions survive reversed saves and preserve empty responses", async ({ page, context }) => {
+  const other = await context.newPage();
+  await Promise.all([page.goto("/setup.html"), other.goto("/setup.html")]);
+  const allocate = (tab) => tab.evaluate(async () => {
+    const { nextCoverageOrder } = await import("/assets/js/watch-db.js");
+    return nextCoverageOrder();
+  });
+  const first = await allocate(page);
+  const second = await allocate(other);
+  expect(second).toBeGreaterThan(first);
+  const coverage = Date.now();
+  const location = { id: "ordered-coverage", lat: 25, lon: -80 };
+  const save = (tab, order, headline, time = coverage) =>
+    tab.evaluate(async ({ location, order, headline, time, coverage }) => {
+      const { saveAlerts } = await import("/assets/js/alert-cache.js");
+      await saveAlerts(location, {
+        alerts: headline === null ? [] : [{
+          source: "Feed A", id: headline, headline, severity: "Severe", hazard: "storm",
+        }],
+        asOf: coverage,
+        feedCoverage: { "Feed A": time },
+        feedOrder: { "Feed A": order },
+      }, [location]);
+    }, { location, order, headline, time, coverage });
+  const load = () => page.evaluate(async (location) => {
+    const { loadSavedAlerts } = await import("/assets/js/alert-cache.js");
+    return loadSavedAlerts(location);
+  }, location);
+
+  await save(other, second, "later completion");
+  await save(page, first, "delayed earlier completion");
+  expect((await load()).alerts.map(({ headline }) => headline)).toEqual(["later completion"]);
+
+  const third = await allocate(other);
+  await save(other, third, null);
+  await page.evaluate(async ({ location, coverage }) => {
+    const { saveAlerts } = await import("/assets/js/alert-cache.js");
+    await saveAlerts(location, {
+      alerts: [], asOf: coverage, missing: ["Feed A"],
+    }, [location]);
+  }, { location, coverage });
+  await save(page, second, "must not resurrect");
+  expect((await load()).alerts).toEqual([]);
+
+  const fourth = await allocate(page);
+  await save(page, fourth, "older wall time", coverage - 1);
+  const cached = await load();
+  expect(cached.alerts).toEqual([]);
+  expect(cached.feedCoverage["Feed A"]).toBe(coverage);
+  await other.close();
+});

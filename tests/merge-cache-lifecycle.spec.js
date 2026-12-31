@@ -59,6 +59,7 @@ test("a recent report without updated time outlives a GDACS end for one day", as
       },
       {
         id: "recent-report",
+        sameAs: "gdacs-event",
         source: "Recent report feed",
         hazard: "storm",
         severity: "Unknown",
@@ -217,6 +218,7 @@ test("the home expiry scheduler ends a recent sighting after its 24-hour window"
     eonet: [
       {
         id: "EONET_storm",
+        sources: [{ id: "GDACS", url: "https://www.gdacs.org/report.aspx?eventtype=TC&eventid=41" }],
         title: "Storm",
         closed: null,
         categories: [{ id: "severeStorms", title: "Severe storms" }],

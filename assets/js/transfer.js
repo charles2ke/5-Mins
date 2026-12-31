@@ -19,7 +19,7 @@ export function exportData(locations) {
     app: APP,
     version: VERSION,
     exportedAt: new Date().toISOString(),
-    locations: locations.map(({ alertIds, people, ...location }) => ({
+    locations: locations.map(({ alertIds, alertValidity, alertsAsOf, people, ...location }) => ({
       ...location,
       people: people.map(({ safeAt, ...person }) => person),
     })),
@@ -58,6 +58,8 @@ export function parseImport(text) {
         ...withTextId(entry),
         people: people.map((person) => ({ ...withTextId(person), safeAt: null })),
         alertIds: [],
+        alertValidity: undefined,
+        alertsAsOf: undefined,
       });
       skipped += people.length - location.people.length;
       locations.push(location);
@@ -96,6 +98,8 @@ export function mergeImport(current, incoming) {
       ...location,
       id: existing.id,
       alertIds: existing.alertIds,
+      alertValidity: existing.alertValidity,
+      alertsAsOf: existing.alertsAsOf,
       people: location.people.map((person) => ({
         ...person,
         safeAt:

@@ -1,4 +1,5 @@
 import {
+  activeUntil,
   applyThresholds,
   fetchAlerts,
   isActive,
@@ -21,13 +22,89 @@ let seenWritePromise;
 let seenRefreshTimer;
 
 function seenEntries(place, alerts) {
-  return alerts.flatMap((alert) =>
-    alert.ids.map((id) => [place.id, id, severityRank(alert.severity)]),
-  );
+  return alerts.flatMap((alert) => {
+    const updatedAt = Date.parse(alert.updated);
+    const expiresAt = activeUntil(alert);
+    const hasPeriodData =
+      Number.isFinite(expiresAt) ||
+      Number.isFinite(updatedAt) ||
+      alert.ongoing === true;
+    return alert.ids.map((id) => {
+      const entry = [place.id, id, severityRank(alert.severity)];
+      if (hasPeriodData) entry.push(expiresAt);
+      if (Number.isFinite(updatedAt)) entry.push(updatedAt);
+      return entry;
+    });
+  });
 }
 
 function seenCacheKey(placeId, alertId) {
   return JSON.stringify([placeId, alertId]);
+}
+
+function seenEntry(placeId, alertId, rank, activeUntil, updatedAt) {
+  const entry = [placeId, alertId, rank];
+  if (activeUntil !== undefined || updatedAt !== undefined) {
+    entry.push(activeUntil);
+  }
+  if (updatedAt !== undefined) entry.push(updatedAt);
+  return entry;
+}
+
+function startsNewPeriod(activeUntil, updatedAt, now = Date.now()) {
+  return (
+    Number.isFinite(activeUntil) &&
+    activeUntil <= now &&
+    (updatedAt === undefined || updatedAt >= activeUntil)
+  );
+}
+
+function isStalePriorPeriod(previous, incoming, now = Date.now()) {
+  const activeUntil = incoming[3];
+  return (
+    Number.isFinite(activeUntil) &&
+    activeUntil <= now &&
+    (previous?.[3] === Number.POSITIVE_INFINITY ||
+      (Number.isFinite(previous?.[3]) &&
+        previous[3] > now &&
+        activeUntil < previous[3]))
+  );
+}
+
+function mergeSeenEntry(previous, incoming) {
+  if (isStalePriorPeriod(previous, incoming)) return previous;
+  const incomingHasPeriodData = incoming.length > 3;
+  const newPeriod =
+    incomingHasPeriodData &&
+    startsNewPeriod(previous[3], incoming[4]);
+  const newerSnapshot =
+    newPeriod ||
+    (incomingHasPeriodData &&
+      (incoming[4] === undefined
+        ? previous[4] === undefined
+        : previous[4] === undefined || incoming[4] >= previous[4]));
+  return seenEntry(
+    incoming[0],
+    incoming[1],
+    newPeriod ? incoming[2] : Math.min(previous[2], incoming[2]),
+    newerSnapshot ? incoming[3] : previous[3],
+    newerSnapshot && incoming[4] !== undefined
+      ? incoming[4]
+      : previous[4],
+  );
+}
+
+function hasNewSnapshot(previous, incoming) {
+  if (incoming.length <= 3) return false;
+  if (startsNewPeriod(previous?.[3], incoming[4])) return true;
+  if (incoming[4] === undefined) {
+    return previous?.[4] === undefined && incoming[3] !== previous?.[3];
+  }
+  return (
+    previous?.[4] === undefined ||
+    incoming[4] > previous[4] ||
+    (incoming[4] === previous[4] && incoming[3] !== previous[3])
+  );
 }
 
 function scheduleSeenRefresh(delay) {
@@ -46,11 +123,14 @@ function scheduleSeenRefresh(delay) {
     for (const [key, seen] of recordedSeen) {
       if (now - seen.writtenAt >= SEEN_REFRESH_INTERVAL_MS) {
         const pending = pendingSeen.get(key);
-        pendingSeen.set(key, [
+        const entry = seenEntry(
           seen.placeId,
           seen.alertId,
           Math.min(seen.rank, pending?.[2] ?? seen.rank),
-        ]);
+          seen.activeUntil,
+          seen.updatedAt,
+        );
+        pendingSeen.set(key, pending ? mergeSeenEntry(pending, entry) : entry);
       }
     }
     flushSeenWrites().catch(() => {});
@@ -64,37 +144,46 @@ function flushSeenWrites() {
     while (pendingSeen.size > 0) {
       const batch = [...pendingSeen.values()];
       pendingSeen.clear();
-      for (const [placeId, alertId, rank] of batch) {
-        inFlightSeen.set(seenCacheKey(placeId, alertId), [
-          placeId,
-          alertId,
-          rank,
-        ]);
+      for (const entry of batch) {
+        inFlightSeen.set(seenCacheKey(entry[0], entry[1]), entry);
       }
       try {
         await markSeen(batch);
       } catch (error) {
-        for (const [placeId, alertId, rank] of batch) {
+        for (const entry of batch) {
+          const [placeId, alertId] = entry;
           const key = seenCacheKey(placeId, alertId);
           inFlightSeen.delete(key);
           const pending = pendingSeen.get(key);
-          pendingSeen.set(
-            key,
-            [placeId, alertId, Math.min(rank, pending?.[2] ?? rank)],
-          );
+          pendingSeen.set(key, pending ? mergeSeenEntry(pending, entry) : entry);
         }
         throw error;
       }
 
       const writtenAt = Date.now();
-      for (const [placeId, alertId, rank] of batch) {
+      for (const entry of batch) {
+        const [placeId, alertId] = entry;
         const key = seenCacheKey(placeId, alertId);
         const previous = recordedSeen.get(key);
         inFlightSeen.delete(key);
+        const merged = previous
+          ? mergeSeenEntry(
+              seenEntry(
+                placeId,
+                alertId,
+                previous.rank,
+                previous.activeUntil,
+                previous.updatedAt,
+              ),
+              entry,
+            )
+          : entry;
         recordedSeen.set(key, {
           placeId,
           alertId,
-          rank: Math.min(rank, previous?.rank ?? rank),
+          rank: merged[2],
+          activeUntil: merged[3],
+          updatedAt: merged[4],
           writtenAt,
         });
       }
@@ -110,23 +199,47 @@ function flushSeenWrites() {
 
 function rememberSeen(entries) {
   const now = Date.now();
-  for (const [placeId, alertId, rank] of entries) {
+  for (const entry of entries) {
+    const [placeId, alertId, rank] = entry;
     const key = seenCacheKey(placeId, alertId);
     const recorded = recordedSeen.get(key);
     const pending = pendingSeen.get(key);
     const inFlight = inFlightSeen.get(key);
+    const recordedEntry =
+      recorded &&
+      seenEntry(
+        placeId,
+        alertId,
+        recorded.rank,
+        recorded.activeUntil,
+        recorded.updatedAt,
+      );
+    if (
+      [recordedEntry, pending, inFlight].some((previous) =>
+        isStalePriorPeriod(previous, entry, now),
+      )
+    ) {
+      continue;
+    }
     if (
       !pending &&
       recorded?.rank <= rank &&
+      !hasNewSnapshot(
+        recordedEntry,
+        entry,
+      ) &&
       now - recorded.writtenAt < SEEN_REFRESH_INTERVAL_MS
     ) {
       continue;
     }
-    if (!pending && inFlight?.[2] <= rank) continue;
-    pendingSeen.set(
-      key,
-      [placeId, alertId, Math.min(rank, pending?.[2] ?? rank)],
-    );
+    if (
+      !pending &&
+      inFlight?.[2] <= rank &&
+      !hasNewSnapshot(inFlight, entry)
+    ) {
+      continue;
+    }
+    pendingSeen.set(key, pending ? mergeSeenEntry(pending, entry) : entry);
   }
   return pendingSeen.size > 0
     ? flushSeenWrites()
@@ -154,10 +267,18 @@ export function markAlertsSeen(place, alerts) {
 async function checkPlace(place, seenRank, registration) {
   const { alerts } = await fetchAlerts(place);
   const urgent = urgentAlerts(alerts, place);
-  // An alert that got worse since it was seen is worth a new notification.
+  // Escalations and alerts that become active again after their seen end time
+  // are worth a new notification.
   const fresh = urgent.filter((alert) =>
-    alert.ids.every((id) => seenRank(place.id, id) > severityRank(alert.severity)),
+    alert.ids.every((id) =>
+      seenRank(place.id, id, alert.updated) > severityRank(alert.severity),
+    ),
   );
+  // Persist active extensions before any notification can delay this check.
+  const alreadySeen = urgent.filter((alert) => !fresh.includes(alert));
+  if (alreadySeen.length > 0) {
+    await markSeen(seenEntries(place, alreadySeen));
+  }
 
   for (const alert of fresh) {
     try {
@@ -171,7 +292,8 @@ async function checkPlace(place, seenRank, registration) {
       if (
         !alert.ids.every(
           (id) =>
-            latestSeenRank(place.id, id) > severityRank(alert.severity),
+            latestSeenRank(place.id, id, alert.updated) >
+            severityRank(alert.severity),
         )
       ) {
         continue;
@@ -209,11 +331,6 @@ async function checkPlace(place, seenRank, registration) {
     } catch {
       // A failed alert must not prevent other alerts from being delivered.
     }
-  }
-  // Keep refreshing previously seen alerts, but retry failed notifications.
-  const alreadySeen = urgent.filter((alert) => !fresh.includes(alert));
-  if (alreadySeen.length > 0) {
-    await markSeen(seenEntries(place, alreadySeen));
   }
 }
 

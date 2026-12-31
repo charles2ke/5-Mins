@@ -10,15 +10,15 @@ const DAY = 24 * 60 * MINUTE;
  * time and place alone.
  *
  * An earthquake is an instant, so the origin times are compared. The other
- * hazards last for days, so their periods must overlap within `slackMs`.
+ * hazards last for days, so their periods must overlap.
  */
 const RULES = {
   earthquake: { km: 100, slackMs: 5 * MINUTE },
-  storm: { km: 300, slackMs: DAY },
-  flood: { km: 50, slackMs: DAY },
-  volcano: { km: 20, slackMs: DAY },
-  wildfire: { km: 10, slackMs: DAY },
-  landslide: { km: 10, slackMs: DAY },
+  storm: { km: 300, slackMs: 0 },
+  flood: { km: 50, slackMs: 0 },
+  volcano: { km: 20, slackMs: 0 },
+  wildfire: { km: 10, slackMs: 0 },
+  landslide: { km: 10, slackMs: 0 },
 };
 
 /** Milliseconds between two reports; zero when their periods overlap. */
