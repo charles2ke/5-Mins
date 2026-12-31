@@ -26,7 +26,7 @@ const CHECKLISTS = {
     url: `${READY}/severe-weather`,
     steps: [
       "Leave at once if you are told to evacuate.",
-      "Shelter in an inside room on the lowest floor, away from windows.",
+      "Shelter in an inside room away from windows; use the lowest floor only if it is not at risk of flooding.",
       "Bring in or tie down loose objects before the wind rises.",
       "Charge phones and keep a torch and drinking water at hand.",
     ],

@@ -256,6 +256,9 @@ test("shows what to do and where to find help", async ({ page }) => {
 
   await page.getByText("What to do: Storm and wind").click();
   await expect(page.locator("[data-checklists] li").first()).toBeVisible();
+  await expect(page.locator("[data-checklists]")).toContainText(
+    "use the lowest floor only if it is not at risk of flooding",
+  );
   await expect(
     page.getByRole("link", { name: "Red Cross open shelters" }),
   ).toBeVisible();

@@ -4,6 +4,7 @@ User-facing changes are recorded here. Releases use semantic version tags.
 
 ## Unreleased
 
+- Qualify storm shelter guidance where the lowest floor could flood.
 - Reset safety check-ins and allow fresh notifications when an ended warning
   becomes active again, including after the app was closed.
 - Keep newer shared warning validity when another tab retires expired warnings.
