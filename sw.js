@@ -6,7 +6,7 @@
  * connection. Alert feeds are never answered from this cache: the page keeps
  * the last alerts itself, so it can always show how old they are.
  */
-// Keep this cache generation aligned with every `?v=` on the module graph.
+// Bump `?v=` in HTML, imports, worker URLs and APP_SHELL together per release.
 const CACHE_NAME = "5-mins-shell-v7";
 
 /** Everything needed to render the app without a network connection. */
@@ -78,10 +78,7 @@ async function cacheResponse(cache, request, response) {
   return response;
 }
 
-/**
- * Serves the cached asset straight away and refreshes it in the background, so
- * a new deploy is picked up on the next launch without a cache version bump.
- */
+/** Serves stable-URL assets from cache and refreshes them in the background. */
 async function staleWhileRevalidate(event) {
   const cache = await caches.open(CACHE_NAME);
   const cached = await cache.match(event.request);
