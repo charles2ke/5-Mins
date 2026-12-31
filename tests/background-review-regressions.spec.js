@@ -296,15 +296,20 @@ test("notification clicks choose an in-scope client and focus before navigating"
       focus: async () => actions.push("outside focus"),
       navigate: async () => actions.push("outside navigate"),
     };
+    const setup = {
+      url: new URL("setup.html", scope).href,
+      focus: async () => actions.push("setup focus"),
+      navigate: async () => actions.push("setup navigate"),
+    };
     const inScope = {
-      url: new URL("install.html", scope).href,
+      url: new URL("index.html?severity=severe", scope).href,
       focus: async () => {
         actions.push("focus");
         return inScope;
       },
       navigate: async (url) => actions.push(`navigate ${url}`),
     };
-    self.clients.matchAll = async () => [outsideScope, inScope];
+    self.clients.matchAll = async () => [outsideScope, setup, inScope];
     try {
       const event = new Event("notificationclick");
       let work;
@@ -326,4 +331,41 @@ test("notification clicks choose an in-scope client and focus before navigating"
     "focus",
     `navigate ${new URL("./", worker.url()).href}`,
   ]);
+});
+
+test("notification clicks leave Setup untouched and open Home", async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(["notifications"]);
+  await page.goto("/");
+  await page.evaluate(() => navigator.serviceWorker.ready);
+  const [worker] = context.serviceWorkers();
+  const actions = await worker.evaluate(async () => {
+    const originalMatchAll = self.clients.matchAll;
+    const originalOpenWindow = self.clients.openWindow;
+    const actions = [];
+    const scope = new URL(self.registration.scope);
+    self.clients.matchAll = async () => [{
+      url: new URL("setup.html", scope).href,
+      focus: async () => actions.push("setup focused"),
+      navigate: async () => actions.push("setup navigated"),
+    }];
+    self.clients.openWindow = async (url) => actions.push(`open ${url}`);
+    try {
+      const event = new Event("notificationclick");
+      let work;
+      Object.assign(event, {
+        notification: { close() {} },
+        waitUntil(promise) { work = promise; },
+      });
+      self.dispatchEvent(event);
+      await work;
+      return actions;
+    } finally {
+      self.clients.matchAll = originalMatchAll;
+      self.clients.openWindow = originalOpenWindow;
+    }
+  });
+  expect(actions).toEqual([`open ${new URL("./", worker.url()).href}`]);
 });

@@ -20,11 +20,12 @@ self.addEventListener("notificationclick", (event) => {
       .then(async (clients) => {
         const scope = new URL(self.registration.scope);
         const home = new URL("./", scope).href;
-        const [client] = clients.filter((candidate) => {
+        const client = clients.find((candidate) => {
           const url = new URL(candidate.url);
           return (
             url.origin === scope.origin &&
-            url.pathname.startsWith(scope.pathname)
+            (url.pathname === scope.pathname ||
+              url.pathname === new URL("index.html", scope).pathname)
           );
         });
         if (!client) return self.clients.openWindow(home);

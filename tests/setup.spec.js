@@ -312,6 +312,46 @@ test("rejects invalid coordinates", async ({ page }) => {
   await expect(page.locator("[data-location]")).toHaveCount(0);
 });
 
+test("imports only locations with valid coordinates", async ({ page }) => {
+  await page.goto("/setup.html");
+  const result = await page.evaluate(async () => {
+    const { parseImport } = await import("/assets/js/transfer.js");
+    const base = { name: "Place", lat: 1, lon: 2, people: [] };
+    const invalid = [null, "", "   ", "nope", true, [], {}];
+    const locations = [
+      ...["lat", "lon"].flatMap((key) =>
+        invalid.map((value) => ({ ...base, [key]: value })),
+      ),
+      { ...base, lat: undefined },
+      { ...base, lon: undefined },
+      { ...base, lat: 91 },
+      { ...base, lon: -181 },
+      { ...base, name: "Zero", lat: 0, lon: "0" },
+      { ...base, name: "Boundary", lat: "-90", lon: 180 },
+    ];
+    const payload = (entries) =>
+      JSON.stringify({ app: "5-mins", version: 1, locations: entries });
+    const parsed = parseImport(payload(locations));
+    let error;
+    try {
+      parseImport(payload([locations[0]]));
+    } catch (caught) {
+      error = caught.message;
+    }
+    return {
+      skipped: parsed.skipped,
+      coordinates: parsed.locations.map(({ name, lat, lon }) => ({ name, lat, lon })),
+      error,
+    };
+  });
+  expect(result.skipped).toBe(18);
+  expect(result.coordinates).toEqual([
+    { name: "Zero", lat: 0, lon: 0 },
+    { name: "Boundary", lat: -90, lon: 180 },
+  ]);
+  expect(result.error).toBe("This export contains no usable locations.");
+});
+
 test("removes a location", async ({ page }) => {
   await addLocation(page);
   await page.getByRole("button", { name: "Remove location" }).click();

@@ -48,6 +48,11 @@ export function parseImport(text) {
   let skipped = 0;
   for (const entry of data.locations) {
     try {
+      if (![entry?.lat, entry?.lon].every((value) =>
+        (typeof value === "number" ||
+          (typeof value === "string" && value.trim() !== "")) &&
+        Number.isFinite(Number(value)),
+      )) throw new Error("Missing or invalid coordinates.");
       const people = Array.isArray(entry.people) ? entry.people : [];
       const location = normaliseLocation({
         ...withTextId(entry),
