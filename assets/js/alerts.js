@@ -413,6 +413,7 @@ function mapEarthquakeAlerts(payload) {
       headline: props.title || props.place || "",
       area: props.place || "",
       effective: toIsoDate(props.time),
+      updated: toIsoDate(props.updated),
       expires: null,
       position: toPosition(feature?.geometry?.coordinates),
       url: httpUrl(props.url, "https://earthquake.usgs.gov/earthquakes/map/"),

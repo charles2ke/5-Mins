@@ -17,6 +17,14 @@ function isFiniteNumber(value) {
   return typeof value === "number" && Number.isFinite(value);
 }
 
+function hasFiniteCoordinateInput(value) {
+  return (
+    (typeof value === "number" ||
+      (typeof value === "string" && value.trim() !== "")) &&
+    Number.isFinite(Number(value))
+  );
+}
+
 /** Returns an ISO timestamp, or null when the value is missing or unusable. */
 function normaliseTimestamp(value) {
   if (value === null || value === undefined || value === "") {
@@ -174,6 +182,8 @@ export function loadLocations(storage = globalThis.localStorage) {
 
 /**
  * Reads locations only when the stored list can be trusted as a whole.
+ * Saved coordinates accept the same finite numeric inputs as normalisation,
+ * but reject values such as null or booleans that Number() would coerce.
  * Returns null when storage is missing, unreadable, or invalid, so callers do
  * not mistake a failed read for an intentionally empty watch list.
  */
@@ -196,6 +206,12 @@ export function loadLocationsStrict(storage) {
 
   const locations = [];
   for (const entry of parsed) {
+    if (
+      !hasFiniteCoordinateInput(entry?.lat) ||
+      !hasFiniteCoordinateInput(entry?.lon)
+    ) {
+      return null;
+    }
     try {
       locations.push(normaliseLocation(entry));
     } catch {

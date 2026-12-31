@@ -8,6 +8,7 @@ async function prepareBackgroundAlerts(
     failIndexedDB = false,
     failLocalStorage = false,
     invalidLocation = false,
+    invalidCoordinate = "not-a-coordinate",
     missingLocation = false,
     seedExistingPlaces = false,
   } = {},
@@ -17,6 +18,7 @@ async function prepareBackgroundAlerts(
       failIndexedDB: shouldFailIndexedDB,
       failLocalStorage: shouldFailLocalStorage,
       invalidLocation: shouldUseInvalidLocation,
+      invalidCoordinate: invalidCoordinateValue,
       missingLocation: shouldUseMissingLocation,
       seedExistingPlaces: shouldSeedExistingPlaces,
     }) => {
@@ -34,7 +36,7 @@ async function prepareBackgroundAlerts(
               watch: { hazards: ["storm"], critical: true },
               people: [{ name: "Ada", contact: "ada@example.com" }],
             },
-            { id: "invalid", name: "Broken", lat: "not-a-coordinate", lon: 2 },
+            { id: "invalid", name: "Broken", lat: invalidCoordinateValue, lon: 2 },
           ] : [
             {
               id: "miami",
@@ -98,6 +100,7 @@ async function prepareBackgroundAlerts(
       failIndexedDB,
       failLocalStorage,
       invalidLocation,
+      invalidCoordinate,
       missingLocation,
       seedExistingPlaces,
     },
@@ -188,6 +191,96 @@ test("does not enable background alerts with an invalid saved location", async (
     "Could not update the watch list for background alerts",
   );
   expect(await page.evaluate(() => periodicSyncCallsForTest)).toEqual([]);
+});
+
+test("strict saved coordinates reject coercions but accept numeric inputs", async ({
+  page,
+}) => {
+  await page.goto("/install.html");
+  const result = await page.evaluate(async () => {
+    const { loadLocationsStrict } = await import("/assets/js/store.js");
+    const base = { id: "place", name: "Place", lat: 1, lon: 2 };
+    const read = (location) =>
+      loadLocationsStrict({ getItem: () => JSON.stringify([location]) });
+
+    return Object.fromEntries(
+      ["lat", "lon"].map((coordinate) => {
+        const invalid = [null, "", "  ", true].map((value) =>
+          read({ ...base, [coordinate]: value }) === null,
+        );
+        const zero = read({ ...base, [coordinate]: 0 })?.[0]?.[coordinate];
+        const numericString = read({
+          ...base,
+          [coordinate]: "1.25",
+        })?.[0]?.[coordinate];
+        const outOfRange = read({
+          ...base,
+          [coordinate]: coordinate === "lat" ? 91 : 181,
+        }) === null;
+        return [coordinate, { invalid, zero, numericString, outOfRange }];
+      }),
+    );
+  });
+
+  expect(result).toEqual({
+    lat: {
+      invalid: [true, true, true, true],
+      zero: 0,
+      numericString: 1.25,
+      outOfRange: true,
+    },
+    lon: {
+      invalid: [true, true, true, true],
+      zero: 0,
+      numericString: 1.25,
+      outOfRange: true,
+    },
+  });
+});
+
+test("does not replace saved watches when a saved coordinate is null", async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(["notifications"]);
+  await prepareBackgroundAlerts(page, {
+    invalidLocation: true,
+    invalidCoordinate: null,
+    seedExistingPlaces: true,
+  });
+  await page.goto("/install.html");
+  await page.waitForFunction(() => globalThis.watchDbSeededForTest);
+
+  const toggle = page.getByRole("switch", { name: "Background alerts" });
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-checked", "false");
+  await expect(page.locator("#background-status")).toContainText(
+    "Could not update the watch list for background alerts",
+  );
+  expect(await page.evaluate(() => periodicSyncCallsForTest)).toEqual([]);
+
+  const places = await page.evaluate(
+    () =>
+      new Promise((resolve, reject) => {
+        const request = indexedDB.open("5-mins");
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => {
+          const db = request.result;
+          const get = db
+            .transaction("background")
+            .objectStore("background")
+            .get("places");
+          get.onsuccess = () => {
+            db.close();
+            resolve(get.result);
+          };
+          get.onerror = () => reject(get.error);
+        };
+      }),
+  );
+  expect(places).toEqual([
+    { id: "old", name: "Previously saved", lat: 1, lon: 2 },
+  ]);
 });
 
 test("does not clear saved watches when the location-list key is missing", async ({

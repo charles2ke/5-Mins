@@ -12,7 +12,7 @@ import {
 import { markAlertsSeen } from "./background.js";
 import { checklistsFor, helpLinksFor, PREPARE_LINKS } from "./guidance.js";
 import { hazardLabel } from "./hazards.js";
-import { nextAlertTransition, refreshMergedAlert } from "./merge.js";
+import { mergeAlerts, nextAlertTransition, refreshMergedAlert } from "./merge.js";
 import { describePlace, matchesFilters, placeKey, placeOptions } from "./places.js";
 import { buildWarning, shareWarning, warningLink } from "./notify.js";
 import {
@@ -219,11 +219,16 @@ function worldwideAlerts(shown) {
         result.stale === false &&
         !result.missing?.includes(NOAA_SOURCE),
     )
-    .sort(
-      (a, b) =>
-        (a.result.noaaCompletionOrder ?? 0) -
-        (b.result.noaaCompletionOrder ?? 0),
-    )
+    .sort((a, b) => {
+      const time = (value) => typeof value === "number" ? value : Date.parse(value);
+      const difference = time(a.result.feedCoverage?.[NOAA_SOURCE]) -
+        time(b.result.feedCoverage?.[NOAA_SOURCE]);
+      const firstOrder = a.result.feedOrder?.[NOAA_SOURCE];
+      const secondOrder = b.result.feedOrder?.[NOAA_SOURCE];
+      return difference || (Number.isSafeInteger(firstOrder) && Number.isSafeInteger(secondOrder)
+        ? firstOrder - secondOrder
+        : (a.result.noaaCompletionOrder ?? 0) - (b.result.noaaCompletionOrder ?? 0));
+    })
     .at(-1);
   const savedNoaaSnapshot = freshNoaaSnapshot ? null : locations
     .map((location) => ({
@@ -425,15 +430,112 @@ function checkInSnapshot(location, result) {
   };
 }
 
+function savedFeedTime(saved, name) {
+  return saved?.feedCoverage?.[name] ??
+    (saved && !saved.missing?.includes(name) ? saved.asOf : undefined);
+}
+
 function cacheIncludesFeeds(saved, coverage, order) {
   return saved && Object.entries(coverage).every(([name, time]) => {
-    const savedTime = typeof saved.feedCoverage[name] === "number"
-      ? saved.feedCoverage[name] : Date.parse(saved.feedCoverage[name]);
+    const value = savedFeedTime(saved, name);
+    const savedTime = typeof value === "number" ? value : Date.parse(value);
     if (!Number.isFinite(savedTime) || savedTime < time) return false;
     return savedTime > time || !Number.isSafeInteger(order?.[name]) ||
       !Number.isSafeInteger(saved.feedOrder?.[name]) ||
       saved.feedOrder[name] >= order[name];
   });
+}
+
+function newerCachedFeeds(saved, coverage, order) {
+  if (!saved) return new Set();
+  return new Set(Object.entries(coverage).flatMap(([name, value]) => {
+    const time = typeof value === "number" ? value : Date.parse(value);
+    const savedValue = savedFeedTime(saved, name);
+    const savedTime = typeof savedValue === "number" ? savedValue : Date.parse(savedValue);
+    if (!Number.isFinite(time) || !Number.isFinite(savedTime)) return [];
+    if (savedTime > time) return [name];
+    return savedTime === time &&
+      Number.isSafeInteger(order?.[name]) &&
+      Number.isSafeInteger(saved.feedOrder?.[name]) &&
+      saved.feedOrder[name] > order[name]
+      ? [name]
+      : [];
+  }));
+}
+
+function alertsWithNewerCachedFeeds(alerts, saved, newer) {
+  if (newer.size === 0) return alerts;
+  const current = alerts.flatMap((alert) =>
+    Array.isArray(alert.components) ? alert.components : [alert],
+  ).filter((component) => !newer.has(component.source));
+  const accepted = saved.alerts.flatMap((alert) => {
+    if (Array.isArray(alert.components)) {
+      return alert.components.filter((component) => newer.has(component.source));
+    }
+    const sources = alertSources(alert);
+    return sources.length > 0 && sources.every((source) => newer.has(source))
+      ? [alert]
+      : [];
+  });
+  const rank = (alert) => {
+    const index = SEVERITY_ORDER.indexOf(alert.severity);
+    return index < 0 ? SEVERITY_ORDER.length : index;
+  };
+  return mergeAlerts([...current, ...accepted]).sort((a, b) => rank(a) - rank(b));
+}
+
+function partialCheckInSource({
+  alerts,
+  saved,
+  newer,
+  errors,
+  asOf,
+  missing,
+  feedCoverage,
+  feedOrder,
+}) {
+  const missingFeeds = new Set(missing);
+  const displayedFeeds = new Set(alerts.flatMap(alertSources));
+  const retained = (saved?.alerts ?? []).flatMap((alert) => {
+    if (Array.isArray(alert.components)) {
+      return alert.components.filter((component) =>
+        missingFeeds.has(component.source) && !displayedFeeds.has(component.source),
+      );
+    }
+    const sources = alertSources(alert);
+    return sources.length > 0 && sources.every((source) =>
+      missingFeeds.has(source) && !displayedFeeds.has(source),
+    ) ? [alert] : [];
+  });
+  const checkInAlerts = mergeAlerts([
+    ...alerts.flatMap((alert) =>
+      Array.isArray(alert.components) ? alert.components : [alert],
+    ),
+    ...retained.flatMap((alert) =>
+      Array.isArray(alert.components) ? alert.components : [alert],
+    ),
+  ]);
+  const acceptedCoverage = { ...feedCoverage };
+  const acceptedOrder = { ...feedOrder };
+  for (const source of new Set([...newer, ...missingFeeds])) {
+    const savedTime = savedFeedTime(saved, source);
+    if (savedTime === undefined) continue;
+    if (missingFeeds.has(source) && Object.hasOwn(feedCoverage, source) &&
+        !newer.has(source)) continue;
+    acceptedCoverage[source] = savedTime;
+    const order = saved.feedOrder?.[source];
+    if (Number.isSafeInteger(order)) acceptedOrder[source] = order;
+    else delete acceptedOrder[source];
+  }
+  return {
+    alerts: checkInAlerts,
+    errors,
+    asOf,
+    missing,
+    feedCoverage: acceptedCoverage,
+    feedOrder: acceptedOrder,
+    componentFeedVersions: saved?.componentFeedVersions ?? {},
+  };
 }
 
 /* ---------------------------------------------------------------- filters */
@@ -1588,19 +1690,37 @@ async function loadAlertsFor(location, generation, setup) {
     await saveAlerts(location, { alerts, asOf, missing, feedCoverage, feedOrder }, locations);
     if (!refreshIsCurrent(generation, setup)) return;
     const saved = loadSavedAlerts(location);
+    const useSavedSnapshot = cacheIncludesFeeds(saved, feedCoverage, feedOrder);
+    const newer = newerCachedFeeds(saved, feedCoverage, feedOrder);
+    const displayAlerts = alertsWithNewerCachedFeeds(alerts, saved, newer);
     await showAlertResult(location, {
       status: "ready",
-      alerts,
+      alerts: displayAlerts,
       errors,
       stale: false,
       asOf,
       missing,
       noaaCompletionOrder,
-      feedCoverage,
-      feedOrder,
-      checkInSource: cacheIncludesFeeds(saved, feedCoverage, feedOrder)
+      feedCoverage: {
+        ...feedCoverage,
+        ...Object.fromEntries([...newer].map((source) => [source, savedFeedTime(saved, source)])),
+      },
+      feedOrder: Object.fromEntries(Object.keys(feedCoverage).flatMap((source) => {
+        const order = newer.has(source) ? saved.feedOrder?.[source] : feedOrder[source];
+        return Number.isSafeInteger(order) ? [[source, order]] : [];
+      })),
+      checkInSource: useSavedSnapshot
         ? { ...saved, errors }
-        : { alerts, errors, asOf, missing, feedCoverage, feedOrder },
+        : partialCheckInSource({
+            alerts: displayAlerts,
+            saved,
+            newer,
+            errors,
+            asOf,
+            missing,
+            feedCoverage,
+            feedOrder,
+          }),
     }, alertIdsAtStart, generation, setup, watchChange);
   } catch (error) {
     if (!refreshIsCurrent(generation, setup)) return;

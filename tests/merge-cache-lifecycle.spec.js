@@ -158,6 +158,77 @@ test("EONET earthquakes expire 24 hours after their last report", async ({
   await expect(page.locator("[data-past-alerts] [data-alert]")).toHaveCount(1);
 });
 
+test("USGS earthquakes expire 24 hours after the latest event revision", async ({
+  page,
+}) => {
+  await page.clock.install({ time: new Date("2026-05-11T06:00:00Z") });
+  await stub(page, {
+    usgs: [{
+      id: "usgs-revised-quake",
+      geometry: { type: "Point", coordinates: [-80.3, 25.4, 10] },
+      properties: {
+        mag: 6.2,
+        place: "40 km SW of Miami, Florida",
+        time: Date.parse("2026-05-09T06:00:00Z"),
+        updated: Date.parse("2026-05-10T07:00:00Z"),
+        title: "M 6.2 - 40 km SW of Miami, Florida",
+        url: "https://earthquake.usgs.gov/earthquakes/eventpage/usgs-revised-quake",
+      },
+    }],
+  });
+  await seed(page, [miami]);
+  await page.goto("/");
+
+  await expect(page.locator("[data-alerts] [data-alert]")).toHaveCount(1);
+  await page.clock.fastForward(2 * HOUR);
+  await expect(page.locator("[data-alerts] [data-alert]")).toHaveCount(0);
+  await expect(page.locator("[data-past-alerts] [data-alert]")).toHaveCount(1);
+});
+
+test("background alerts notify for a recent revision of an older severe USGS quake", async ({
+  page,
+}) => {
+  const updated = Date.now() - HOUR;
+  await stub(page, {
+    usgs: [{
+      id: "usgs-revised-severe-quake",
+      geometry: { type: "Point", coordinates: [-80.3, 25.4, 10] },
+      properties: {
+        mag: 6.2,
+        place: "40 km SW of Miami, Florida",
+        time: Date.now() - 2 * 24 * HOUR,
+        updated,
+        title: "M 6.2 - 40 km SW of Miami, Florida",
+        url: "https://earthquake.usgs.gov/earthquakes/eventpage/usgs-revised-severe-quake",
+      },
+    }],
+  });
+  await page.goto("/setup.html");
+
+  const notifications = await page.evaluate(async () => {
+    const { savePlaces } = await import("/assets/js/watch-db.js");
+    const { checkPlaces } = await import("/assets/js/background.js");
+    localStorage.setItem("5-mins.locations.v1", JSON.stringify([{
+      id: "miami",
+      name: "Miami home",
+      lat: 25.7617,
+      lon: -80.1918,
+      watch: { minSeverity: "Severe", hazards: ["earthquake"] },
+    }]));
+    await savePlaces();
+
+    const attempts = [];
+    await checkPlaces({
+      showNotification: async (title) => attempts.push(title),
+    });
+    return attempts;
+  });
+
+  expect(notifications).toEqual([
+    "Severe: Magnitude 6.2 earthquake — Miami home",
+  ]);
+});
+
 test("a closed EONET event moves to history and remains in the saved alerts", async ({
   page,
 }, testInfo) => {
