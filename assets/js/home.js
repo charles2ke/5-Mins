@@ -63,6 +63,8 @@ const weatherResults = new Map();
 /** Safety check-in persistence errors, shown until the next successful save. */
 const checkInErrors = new Map();
 const unverifiedCheckIns = new Set();
+/** Location ids whose ended warnings are being removed from `alertIds`. */
+const retiringWarnings = new Set();
 /**
  * `severity` holds every selected severity key; empty means "all of them".
  * `worldwide` is false while the reader hides the alerts that reach every
@@ -318,13 +320,54 @@ function syncSavedCheckIns(location) {
   return fresh;
 }
 
+/** Ids that are only known from alerts that are no longer active. */
+function endedAlertIds(alerts) {
+  const active = new Set(activeAlerts(alerts).flatMap((alert) => alert.ids));
+  return new Set(
+    alerts.flatMap((alert) => alert.ids).filter((id) => !active.has(id)),
+  );
+}
+
+/**
+ * Forgets warnings that expired on screen, so that one which becomes active
+ * again asks everybody for a new check-in.
+ */
+async function retireEndedWarnings(location) {
+  if (retiringWarnings.has(location.id) || unverifiedCheckIns.has(location.id)) {
+    return;
+  }
+  const ended = endedAlertIds(localAlerts(location));
+  if (!location.alertIds.some((id) => ended.has(id))) return;
+
+  retiringWarnings.add(location.id);
+  try {
+    const stored = loadLocations().find(({ id }) => id === location.id);
+    if (!stored) return;
+    const saved = await saveCheckIns(
+      { ...stored, alertIds: stored.alertIds.filter((id) => !ended.has(id)) },
+      globalThis.localStorage,
+      null,
+      false,
+      true,
+      stored.alertIds,
+    );
+    // A failed write is tried again on the next render.
+    if (saved) syncSavedCheckIns(location);
+  } finally {
+    retiringWarnings.delete(location.id);
+  }
+}
+
 async function syncSafetyCheckIns(
   location,
   { alerts, errors, alertIdsAtStart },
   isStillCurrent,
 ) {
-  const current = new Set(alerts.flatMap((alert) => alert.ids));
-  if (current.size === 0 && errors.length > 0) return null;
+  // Only active warnings are remembered: one first seen after it ended must
+  // still reset the check-ins if it becomes active.
+  const current = new Set(activeAlerts(alerts).flatMap((alert) => alert.ids));
+  const ended = endedAlertIds(alerts);
+  if (alerts.length === 0 && errors.length > 0) return null;
 
   const snapshot = new Set(
     Array.isArray(alertIdsAtStart) ? alertIdsAtStart : location.alertIds,
@@ -339,7 +382,9 @@ async function syncSafetyCheckIns(
     .map((alert) => alert.ids);
   const triggered = resetAlertGroups.length > 0;
 
-  const next = errors.length > 0 ? new Set([...known, ...current]) : current;
+  const next = errors.length > 0
+    ? new Set([...known, ...current].filter((id) => !ended.has(id)))
+    : current;
   const reconciled = new Set(next);
   for (const id of known) {
     if (!snapshot.has(id)) reconciled.add(id);
@@ -1302,6 +1347,7 @@ function render() {
   for (const location of shown) {
     renderLocation(location);
   }
+  for (const location of locations) retireEndedWarnings(location);
   if (worldwide.length > 0) {
     renderWorldwide(worldwide);
   }

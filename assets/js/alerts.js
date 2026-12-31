@@ -749,9 +749,8 @@ export async function fetchAlerts(
         return {
           alerts,
           error: null,
-          coverageAsOf: globalThis.performance
-            ? performance.timeOrigin + performance.now()
-            : Date.now(),
+          // Wall clock: a monotonic timer can fall behind while asleep.
+          coverageAsOf: Date.now(),
           noaaCompletionOrder,
         };
       } catch (error) {
