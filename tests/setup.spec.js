@@ -533,6 +533,68 @@ test("import preview preserves local state and marks changed alert watches", asy
   expect(result.changedWatchToken).not.toBe("pending-change");
 });
 
+test("moving an imported location resets its coordinate-specific state", async ({
+  page,
+}) => {
+  await page.goto("/setup.html");
+  const result = await page.evaluate(async () => {
+    const { mergeImport, parseImport } = await import("/assets/js/transfer.js");
+    const { loadSeen, markSeen } = await import("/assets/js/watch-db.js");
+    const current = [{
+      id: "home",
+      name: "Home",
+      lat: 1,
+      lon: 2,
+      alertIds: ["seen"],
+      alertValidity: { seen: 123 },
+      alertsAsOf: 100,
+      alertWatchChange: "pending-change",
+      alertFeedVersions: { feed: { time: 100, order: 2 } },
+      alertIdVersions: { seen: { feed: { time: 100, order: 2 } } },
+      people: [{
+        id: "person",
+        name: "Ada",
+        contact: "ada@example.com",
+        safeAt: "2026-01-01T00:00:00.000Z",
+      }],
+    }];
+    await markSeen([["home", "seen-alert", 1]]);
+    const incoming = parseImport(JSON.stringify({
+      app: "5-mins",
+      version: 1,
+      locations: [{
+        id: "home",
+        name: "Home",
+        lat: 3,
+        lon: 4,
+        people: [{ id: "person", name: "Ada", contact: "ada@example.com" }],
+      }],
+    })).locations;
+    const moved = mergeImport(current, incoming).locations[0];
+    const seenRank = await loadSeen();
+    return {
+      moved,
+      oldSeenRank: seenRank("home", "seen-alert"),
+      newSeenRank: seenRank(moved.id, "seen-alert"),
+    };
+  });
+
+  expect(result.moved.id).not.toBe("home");
+  expect(result.moved.alertIds).toEqual([]);
+  for (const key of [
+    "alertValidity",
+    "alertsAsOf",
+    "alertWatchChange",
+    "alertFeedVersions",
+    "alertIdVersions",
+  ]) {
+    expect(result.moved).not.toHaveProperty(key);
+  }
+  expect(result.moved.people[0].safeAt).toBeNull();
+  expect(result.oldSeenRank).toBe(1);
+  expect(result.newSeenRank).toBe(Number.POSITIVE_INFINITY);
+});
+
 test("removes a location", async ({ page }) => {
   await addLocation(page);
   await page.getByRole("button", { name: "Remove location" }).click();

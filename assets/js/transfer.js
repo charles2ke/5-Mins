@@ -26,6 +26,11 @@ function createAlertWatchChangeToken() {
     `watch-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
+function createLocationId() {
+  return globalThis.crypto?.randomUUID?.() ??
+    `id-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
 function changesAlertWatch(existing, incoming) {
   return existing.minSeverity !== incoming.minSeverity ||
     JSON.stringify([...existing.hazards].sort()) !==
@@ -118,23 +123,32 @@ export function mergeImport(current, incoming) {
     }
     const existing = merged[index];
     replaced += 1;
-    const alertWatchChange = changesAlertWatch(existing.watch, location.watch)
-      ? createAlertWatchChangeToken()
-      : existing.alertWatchChange;
+    const moved =
+      existing.lat !== location.lat || existing.lon !== location.lon;
+    const alertWatchChange = moved
+      ? undefined
+      : changesAlertWatch(existing.watch, location.watch)
+        ? createAlertWatchChangeToken()
+        : existing.alertWatchChange;
     merged[index] = {
       ...location,
-      id: existing.id,
-      alertIds: existing.alertIds,
-      alertValidity: existing.alertValidity,
-      alertsAsOf: existing.alertsAsOf,
-      alertWatchChange,
-      alertFeedVersions: existing.alertFeedVersions,
-      alertIdVersions: existing.alertIdVersions,
+      id: moved ? createLocationId() : existing.id,
+      ...(moved
+        ? {}
+        : {
+            alertIds: existing.alertIds,
+            alertValidity: existing.alertValidity,
+            alertsAsOf: existing.alertsAsOf,
+            alertWatchChange,
+            alertFeedVersions: existing.alertFeedVersions,
+            alertIdVersions: existing.alertIdVersions,
+          }),
       people: location.people.map((person) => ({
         ...person,
-        safeAt:
-          existing.people.find((candidate) => candidate.id === person.id)
-            ?.safeAt ?? null,
+        safeAt: moved
+          ? null
+          : existing.people.find((candidate) => candidate.id === person.id)
+              ?.safeAt ?? null,
       })),
     };
   }
