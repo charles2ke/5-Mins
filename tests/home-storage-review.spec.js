@@ -169,6 +169,51 @@ test("home synchronizes an explicitly empty location list", async ({ page }) => 
   })).toEqual([]);
 });
 
+test("watch-list readers use readonly transactions and do not require writes", async ({
+  page,
+}) => {
+  await page.goto("/install.html");
+  const result = await page.evaluate(async () => {
+    localStorage.setItem(
+      "5-mins.locations.v1",
+      JSON.stringify([{ id: "miami", name: "Miami", lat: 1, lon: 2 }]),
+    );
+    const { markSeen, savePlaces } = await import("/assets/js/watch-db.js");
+    await savePlaces();
+    await markSeen([["miami", "alert", 2]]);
+
+    const originalTransaction = IDBDatabase.prototype.transaction;
+    const modes = [];
+    IDBDatabase.prototype.transaction = function (...args) {
+      const mode = args[1] ?? "readonly";
+      modes.push(mode);
+      if (mode === "readwrite") {
+        throw new Error("readers must not open write transactions");
+      }
+      return originalTransaction.apply(this, args);
+    };
+
+    try {
+      const { loadPlaces, loadSeen } = await import("/assets/js/watch-db.js");
+      const places = await loadPlaces();
+      const seenRank = await loadSeen();
+      return {
+        placeIds: places.map(({ id }) => id),
+        rank: seenRank("miami", "alert"),
+        modes,
+      };
+    } finally {
+      IDBDatabase.prototype.transaction = originalTransaction;
+    }
+  });
+
+  expect(result).toEqual({
+    placeIds: ["miami"],
+    rank: 2,
+    modes: ["readonly", "readonly"],
+  });
+});
+
 test("a delayed watch-list write reads the latest location list after waiting", async ({
   page,
   context,

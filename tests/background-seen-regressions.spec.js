@@ -159,6 +159,64 @@ test("retrying a periodic refresh preserves a failed severity escalation", async
   expect(rank).toBe(0);
 });
 
+test("delivers a fresh alert when persisting an already-seen alert fails", async ({
+  page,
+}) => {
+  await stub(page, {
+    weather: [
+      weatherAlert("already-seen"),
+      weatherAlert("fresh", { event: "Tornado Warning", severity: "Severe" }),
+    ],
+  });
+  await page.goto("/setup.html");
+
+  const result = await page.evaluate(async () => {
+    const { savePlaces, markSeen, loadSeen } = await import("/assets/js/watch-db.js");
+    const { checkPlaces } = await import("/assets/js/background.js");
+    localStorage.setItem("5-mins.locations.v1", JSON.stringify([{
+      id: "miami", name: "Miami home", lat: 25.7617, lon: -80.1918,
+      watch: { hazards: ["storm"] },
+    }]));
+    await savePlaces();
+    const seenAt = Date.now() - 10_000;
+    await markSeen([["miami", "urn:oid:already-seen", 0]], seenAt);
+
+    const originalPut = IDBObjectStore.prototype.put;
+    let failures = 0;
+    IDBObjectStore.prototype.put = function (value, key) {
+      if (
+        key === "seen" &&
+        failures === 0 &&
+        value.get("miami|urn:oid:already-seen")?.at > seenAt &&
+        !value.has("miami|urn:oid:fresh")
+      ) {
+        failures += 1;
+        throw new Error("storage unavailable");
+      }
+      return originalPut.call(this, value, key);
+    };
+    const notifications = [];
+    try {
+      await checkPlaces({
+        showNotification: async (title) => notifications.push(title),
+      });
+    } finally {
+      IDBObjectStore.prototype.put = originalPut;
+    }
+    return {
+      failures,
+      notifications,
+      freshRank: (await loadSeen())("miami", "urn:oid:fresh"),
+    };
+  });
+
+  expect(result).toEqual({
+    failures: 1,
+    notifications: ["Severe: Tornado Warning — Miami home"],
+    freshRank: 1,
+  });
+});
+
 test("notifies when a seen warning becomes active again after an extension expires", async ({
   page,
 }) => {

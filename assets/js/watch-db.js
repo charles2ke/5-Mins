@@ -46,6 +46,20 @@ async function update(key, change) {
   }
 }
 
+async function read(key) {
+  const db = await openDb();
+  try {
+    return await new Promise((resolve, reject) => {
+      const transaction = db.transaction(STORE, "readonly");
+      const request = transaction.objectStore(STORE).get(key);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+  } finally {
+    db.close();
+  }
+}
+
 function currentPlaces() {
   const raw = globalThis.localStorage.getItem(STORAGE_KEY);
   if (raw === null) {
@@ -72,7 +86,7 @@ export function savePlaces() {
 }
 
 export async function loadPlaces() {
-  return (await update("places", (places) => places ?? [])) ?? [];
+  return (await read("places")) ?? [];
 }
 
 function seenKey(placeId, alertId) {
@@ -149,7 +163,7 @@ export function markSeen(entries, now = Date.now()) {
 
 /** Returns `(placeId, alertId, updated) => rank`, `Infinity` when unseen. */
 export async function loadSeen() {
-  const seen = await update("seen", (value) => value ?? new Map());
+  const seen = (await read("seen")) ?? new Map();
   return (placeId, alertId, updated) => {
     const entry = seen.get(seenKey(placeId, alertId));
     const updatedAt = Date.parse(updated);

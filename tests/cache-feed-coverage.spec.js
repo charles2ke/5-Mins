@@ -157,6 +157,8 @@ test("expires only old feed coverage at the seven-day boundary", async ({ page }
   expect(emptyExpired).toEqual({
     alerts: [], asOf: new Date(start + 6 * day).toISOString(), missing: ["A"],
     feedCoverage: { "NOAA Space Weather Prediction Center": new Date(start + 6 * day).toISOString() },
+    feedOrder: {},
+    componentFeedVersions: {},
   });
   await page.evaluate(async () => {
     const { saveAlerts } = await import("/assets/js/alert-cache.js");
@@ -172,6 +174,33 @@ test("expires only old feed coverage at the seven-day boundary", async ({ page }
   expect(savedAgain.asOf).toBe(new Date(start + 7 * day + 1).toISOString());
   await page.clock.setFixedTime(start + 14 * day + 2);
   expect(await load()).toBeNull();
+});
+
+test("retained missing components keep their version without claiming feed coverage", async ({ page }) => {
+  await page.goto("/setup.html");
+  const result = await page.evaluate(async () => {
+    const { loadSavedAlerts, saveAlerts } = await import("/assets/js/alert-cache.js");
+    const location = { id: "missing-version", lat: 25, lon: -80 };
+    const now = Date.now();
+    localStorage.setItem("5-mins.alerts.v1", JSON.stringify({
+      [location.id]: {
+        alerts: [{ id: "a", source: "A", severity: "Severe" }],
+        asOf: now, coverageAsOf: now, missing: ["A"],
+        feedCoverage: { A: now - 100 }, feedOrder: { A: 7 },
+        lat: 25, lon: -80, radiusKm: null,
+      },
+    }));
+    const before = loadSavedAlerts(location);
+    await saveAlerts(location, { alerts: [], asOf: now, missing: ["A"] }, [location]);
+    return { before, after: loadSavedAlerts(location), time: now - 100 };
+  });
+  for (const saved of [result.before, result.after]) {
+    expect(saved.missing).toContain("A");
+    expect(saved.feedCoverage.A).toBeUndefined();
+    expect(saved.feedOrder.A).toBeUndefined();
+    expect(saved.componentFeedVersions.A).toEqual({ time: result.time, order: 7 });
+    expect(saved.alerts).toHaveLength(1);
+  }
 });
 
 test("cross-tab saves retain newer per-feed snapshots and other locations", async ({ page, context }) => {
@@ -293,5 +322,6 @@ test("equal-time cross-tab completions survive reversed saves and preserve empty
   const cached = await load();
   expect(cached.alerts).toEqual([]);
   expect(cached.feedCoverage["Feed A"]).toBe(coverage);
+  expect(cached.feedOrder["Feed A"]).toBe(third);
   await other.close();
 });

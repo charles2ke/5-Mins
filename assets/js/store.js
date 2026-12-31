@@ -97,6 +97,9 @@ export function normaliseLocation(input) {
     alertIds: Array.isArray(input.alertIds)
       ? input.alertIds.filter((id) => typeof id === "string")
       : [],
+    ...(typeof input.alertWatchChange === "string" ? {
+      alertWatchChange: input.alertWatchChange,
+    } : {}),
     ...(Number.isFinite(input.alertsAsOf) ? {
       alertsAsOf: input.alertsAsOf,
       alertValidity: Object.fromEntries(
@@ -104,6 +107,12 @@ export function normaliseLocation(input) {
           typeof id === "string" && (until === null || Number.isFinite(until)),
         ),
       ),
+      ...(input.alertFeedVersions && typeof input.alertFeedVersions === "object" ? {
+        alertFeedVersions: structuredClone(input.alertFeedVersions),
+      } : {}),
+      ...(input.alertIdVersions && typeof input.alertIdVersions === "object" ? {
+        alertIdVersions: structuredClone(input.alertIdVersions),
+      } : {}),
     } : {}),
   };
 }
@@ -216,10 +225,25 @@ async function withCheckInWriteLock(change) {
   return withStorageLock(WRITE_LOCK_DB, WRITE_LOCK_STORE, CHECK_IN_WRITE_LOCK, change);
 }
 
+function compareFeedVersion(a, b) {
+  if (!a || !b || !Number.isFinite(a.time) || !Number.isFinite(b.time)) return null;
+  if (a.time !== b.time) return a.time < b.time ? -1 : 1;
+  return Number.isSafeInteger(a.order) && Number.isSafeInteger(b.order)
+    ? Math.sign(a.order - b.order) : 0;
+}
+
+function coversVersions(coverage, versions) {
+  return Object.entries(versions ?? {}).every(([source, version]) => {
+    const comparison = compareFeedVersion(coverage[source], version);
+    return comparison !== null && comparison >= 0;
+  });
+}
+
 /**
  * Reconciles active periods under the same lock as check-ins. A null end means
  * the source still lists the event as open. Retirement uses shared validity,
- * never a tab's older feed snapshot.
+ * never a tab's older feed snapshot. A cached result for a pending watch change
+ * may only add groups, without replacing newer feed metadata.
  */
 export async function reconcileCheckInAlerts(
   locationId,
@@ -241,7 +265,114 @@ export async function reconcileCheckInAlerts(
         !Object.hasOwn(validity, id) || validity[id] === null || validity[id] > now,
       ));
       target.alertIds = [...known];
-      if (snapshot && snapshot.asOf >= (target.alertsAsOf ?? -Infinity)) {
+      const currentWatchChange = snapshot?.watchChange &&
+        snapshot.watchChange.token === target.alertWatchChange &&
+        JSON.stringify(snapshot.watchChange.watch) === JSON.stringify(target.watch) &&
+        snapshot.watchChange.lat === target.lat && snapshot.watchChange.lon === target.lon;
+      const fresh = snapshot && snapshot.asOf >= (target.alertsAsOf ?? -Infinity);
+      const staleFeeds = snapshot?.feedVersions && target.alertFeedVersions &&
+        !coversVersions(snapshot.feedVersions, target.alertFeedVersions);
+      const cachedWatchChange = (!fresh || staleFeeds) && snapshot?.cached && currentWatchChange &&
+        snapshot.watchChange.alertsAsOf === (target.alertsAsOf ?? null);
+      const additiveWatchChange = cachedWatchChange;
+      if (snapshot?.retireGroups) {
+        const versions = target.alertIdVersions ?? {};
+        for (const group of snapshot.retireGroups) {
+          for (const id of group.ids) {
+            const sourcesCurrent = (group.sources ?? []).every((source) => {
+              const prior = target.alertFeedVersions?.[source];
+              if (!prior) return true;
+              const comparison = compareFeedVersion(snapshot.feedVersions?.[source], prior);
+              return comparison !== null && comparison >= 0;
+            });
+            if (Object.hasOwn(validity, id) && validity[id] === group.expectedUntil &&
+                sourcesCurrent &&
+                (versions[id]
+                  ? coversVersions(snapshot.feedVersions ?? {}, versions[id])
+                  : snapshot.asOf >= (target.alertsAsOf ?? -Infinity))) {
+              known.delete(id);
+              delete validity[id];
+              delete versions[id];
+            }
+          }
+        }
+        target.alertIds = [...known];
+        target.alertValidity = Object.fromEntries([...known]
+          .filter((id) => Object.hasOwn(validity, id)).map((id) => [id, validity[id]]));
+      } else if (snapshot?.feedVersions && !cachedWatchChange &&
+          (target.alertFeedVersions || fresh)) {
+        const incoming = snapshot.feedVersions;
+        const previousFeeds = target.alertFeedVersions ?? {};
+        const versions = target.alertIdVersions ?? {};
+        const previouslyVersioned = Boolean(target.alertFeedVersions);
+        const eligible = (group) => {
+          const sources = group.sources ?? [];
+          if (!sources.length || sources.some((source) => {
+            const comparison = compareFeedVersion(incoming[source], previousFeeds[source]);
+            return !incoming[source] || (previousFeeds[source] && (comparison === null || comparison < 0));
+          })) return false;
+          if (!previouslyVersioned && !fresh) return false;
+          return group.ids.every((id) => coversVersions(incoming, versions[id]));
+        };
+        const accepted = snapshot.groups.filter(eligible);
+        const active = accepted.filter(({ until }) => until === null || until > now);
+        const uncovered = snapshot.groups.filter((group) =>
+          snapshot.cached && group.sources?.length &&
+          group.sources.some((source) => !incoming[source]) &&
+          group.sources.every((source) => {
+            if (!incoming[source]) return !previousFeeds[source];
+            if (!previousFeeds[source]) return true;
+            const comparison = compareFeedVersion(incoming[source], previousFeeds[source]);
+            return comparison !== null && comparison >= 0;
+          }) &&
+          group.ids.every((id) => !known.has(id)) &&
+          (group.until === null || group.until > now),
+        );
+        active.push(...uncovered);
+        if (active.some(({ ids }) => ids.every((id) => !known.has(id)))) {
+          for (const person of target.people) person.safeAt = null;
+        }
+        const activeIds = new Set(active.flatMap(({ ids }) => ids));
+        const endedIds = new Set(accepted.filter(({ until }) => until !== null && until <= now)
+          .flatMap(({ ids }) => ids).filter((id) => !activeIds.has(id)));
+        const baseline = new Set(snapshot.alertIdsAtStart);
+        for (const id of known) {
+          if (activeIds.has(id)) continue;
+          const covered = versions[id]
+            ? coversVersions(incoming, versions[id])
+            : fresh && (!previouslyVersioned ||
+              (!snapshot.partial && coversVersions(incoming, previousFeeds)));
+          if (endedIds.has(id) || (!snapshot.partial && baseline.has(id) && covered)) {
+            known.delete(id);
+            delete validity[id];
+            delete versions[id];
+          }
+        }
+        for (const id of activeIds) {
+          const groups = active.filter((group) => group.ids.includes(id));
+          const ends = groups.map(({ until }) => until);
+          known.add(id);
+          validity[id] = ends.includes(null) ? null : Math.max(...ends);
+          const sources = [...new Set(groups.flatMap(({ sources }) => sources))];
+          if (sources.every((source) => incoming[source])) {
+            versions[id] = Object.fromEntries(sources.map((source) => [source, incoming[source]]));
+          }
+        }
+        target.alertIds = [...known];
+        target.alertValidity = Object.fromEntries([...known]
+          .filter((id) => Object.hasOwn(validity, id)).map((id) => [id, validity[id]]));
+        target.alertIdVersions = versions;
+        target.alertFeedVersions = { ...previousFeeds };
+        for (const [source, version] of Object.entries(incoming)) {
+          const comparison = compareFeedVersion(version, previousFeeds[source]);
+          if (!previousFeeds[source] || (comparison !== null && comparison >= 0)) {
+            target.alertFeedVersions[source] = version;
+          }
+        }
+        target.alertsAsOf = Math.max(target.alertsAsOf ?? 0, snapshot.asOf);
+        if (currentWatchChange && !staleFeeds) delete target.alertWatchChange;
+      } else if ((!snapshot?.feedVersions && (fresh || cachedWatchChange)) ||
+          (cachedWatchChange)) {
         const active = snapshot.groups.filter(({ until }) => until === null || until > now);
         const triggered = active.some(({ ids }) => ids.every((id) => !known.has(id)));
         if (triggered) {
@@ -255,7 +386,9 @@ export async function reconcileCheckInAlerts(
           .filter((id) => !current.has(id)));
         // Preserve additions another tab made after this refresh began.
         for (const id of known) {
-          if ((snapshot.partial || !baseline.has(id)) && !ended.has(id)) current.add(id);
+          if (additiveWatchChange || ((snapshot.partial || !baseline.has(id)) && !ended.has(id))) {
+            current.add(id);
+          }
         }
         target.alertIds = [...current];
         target.alertValidity = Object.fromEntries(
@@ -263,11 +396,13 @@ export async function reconcileCheckInAlerts(
             .map((id) => [id, validity[id]]),
         );
         for (const id of new Set(active.flatMap((group) => group.ids))) {
+          if (additiveWatchChange && known.has(id)) continue;
           const ends = active.filter((group) => group.ids.includes(id))
             .map(({ until }) => until);
           target.alertValidity[id] = ends.includes(null) ? null : Math.max(...ends);
         }
-        target.alertsAsOf = snapshot.asOf;
+        if (!additiveWatchChange) target.alertsAsOf = snapshot.asOf;
+        if (currentWatchChange && !staleFeeds) delete target.alertWatchChange;
       }
       if (JSON.stringify(target) === before) return target;
       return saveLocations(locations, storage) ? target : null;
@@ -368,7 +503,8 @@ export async function saveCheckIns(
 
 function setupOf(locations) {
   return JSON.stringify(locations, (key, value) =>
-    ["alertIds", "safeAt", "alertValidity", "alertsAsOf"].includes(key) ? undefined : value,
+    ["alertIds", "safeAt", "alertValidity", "alertsAsOf", "alertWatchChange",
+      "alertFeedVersions", "alertIdVersions"].includes(key) ? undefined : value,
   );
 }
 
@@ -382,6 +518,7 @@ function syncLocations(locations) {
   const next = loadLocations().map((fresh) => {
     const known = locations.find(({ id }) => id === fresh.id);
     if (!known) return fresh;
+    if (!fresh.alertWatchChange) delete known.alertWatchChange;
     const people = fresh.people.map((person) =>
       Object.assign(known.people.find(({ id }) => id === person.id) ?? {}, person),
     );

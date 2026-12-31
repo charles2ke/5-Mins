@@ -254,6 +254,10 @@ function renderWatch(node, location) {
       return;
     }
     clearError(error);
+    if (location.watch.minSeverity !== watch.minSeverity ||
+        JSON.stringify([...location.watch.hazards].sort()) !== JSON.stringify([...watch.hazards].sort())) {
+      location.alertWatchChange = createBackgroundSyncToken();
+    }
     location.watch = watch;
     const saved = persist();
     summary.textContent = watchSummary(watch);

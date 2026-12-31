@@ -277,7 +277,11 @@ async function checkPlace(place, seenRank, registration) {
   // Persist active extensions before any notification can delay this check.
   const alreadySeen = urgent.filter((alert) => !fresh.includes(alert));
   if (alreadySeen.length > 0) {
-    await markSeen(seenEntries(place, alreadySeen));
+    try {
+      await markSeen(seenEntries(place, alreadySeen));
+    } catch {
+      // Persistence failures must not block unrelated fresh alerts.
+    }
   }
 
   for (const alert of fresh) {

@@ -285,6 +285,35 @@ test("reconsiders a future source end on screen and in saved alerts", async ({
   expect(savedIsActive).toBe(false);
 });
 
+test("a merged future end retires open IDs and reopening resets safety", async ({ page }) => {
+  await page.clock.install();
+  const feeds = await stub(page, {
+    gdacs: [gdacsEvent("TC", 42, {
+      fromdate: ago(3 * HOUR).toISOString(),
+      todate: ago(-2 * HOUR).toISOString(),
+      iscurrent: "true",
+    })],
+    eonet: [{
+      id: "EONET_future_end", title: "Storm", closed: null,
+      categories: [{ id: "severeStorms", title: "Severe storms" }],
+      geometry: [{ date: ago(HOUR).toISOString(), type: "Point", coordinates: [-80.35, 25.45] }],
+    }],
+  });
+  await seed(page, [miami]);
+  await page.goto("/");
+  await expect(page.locator("[data-alerts] [data-alert]")).toHaveCount(1);
+  await page.getByRole("button", { name: "I'm safe: Ada Lovelace" }).click();
+  const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem("5-mins.locations.v1"))[0]);
+  await expect.poll(async () => (await stored()).people[0].safeAt).not.toBeNull();
+  await page.clock.fastForward(3 * HOUR);
+  await expect(page.locator("[data-past-alerts] [data-alert]")).toHaveCount(1);
+  await expect.poll(async () => (await stored()).alertIds).toEqual([]);
+  feeds.gdacs[0].properties.todate = ago(-4 * HOUR).toISOString();
+  await page.getByRole("button", { name: "Refresh alerts" }).click();
+  await expect(page.locator("[data-alerts] [data-alert]")).toHaveCount(1);
+  await expect.poll(async () => (await stored()).people[0].safeAt).toBeNull();
+});
+
 test("the newest qualifying open sighting determines the merged lifetime", async ({
   page,
 }) => {

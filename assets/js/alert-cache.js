@@ -23,7 +23,7 @@ function readAll(storage) {
 }
 
 /**
- * `{ alerts, asOf, missing, feedCoverage }` for a location, or null when
+ * `{ alerts, asOf, missing, feedCoverage, feedOrder }` for a location, or null when
  * nothing usable. Feed times are epoch milliseconds or legacy ISO strings.
  * `missing` names the feeds the saved alerts say nothing about. Alerts that
  * were saved for other coordinates do not count.
@@ -76,12 +76,31 @@ export function loadSavedAlerts(location, storage = globalThis.localStorage) {
         return [];
       })).sort((a, b) => severityRank(a.severity) - severityRank(b.severity));
   for (const name of missing) delete feedCoverage[name];
+  const feedOrder = Object.fromEntries(
+    Object.keys(feedCoverage).flatMap((name) =>
+      Number.isSafeInteger(entry.feedOrder?.[name])
+        ? [[name, entry.feedOrder[name]]]
+        : [],
+    ),
+  );
+  // Missing coverage is not shown as covered, but retained components can
+  // still have a known observation version for check-in reconciliation.
+  const componentFeedVersions = Object.fromEntries([...missing].flatMap((name) => {
+    const savedVersion = entry.componentFeedVersions?.[name];
+    const value = savedVersion?.time ?? entry.feedCoverage?.[name];
+    const time = timeValue(value);
+    if (!Number.isFinite(time) || Date.now() - time > MAX_AGE_MS) return [];
+    const order = savedVersion?.order ?? entry.feedOrder?.[name];
+    return [[name, { time, ...(Number.isSafeInteger(order) ? { order } : {}) }]];
+  }));
   const oldest = retainedTimes.reduce((a, b) => timeValue(a) <= timeValue(b) ? a : b);
   return {
     alerts,
     asOf: typeof oldest === "number" ? new Date(oldest).toISOString() : oldest,
     missing: [...missing],
     feedCoverage,
+    feedOrder,
+    componentFeedVersions,
   };
 }
 
@@ -213,6 +232,10 @@ function saveLocked(location, { alerts, asOf, missing, feedCoverage: incoming, f
       return Number.isSafeInteger(order) ? [[name, order]] : [];
     }),
   );
+  const componentFeedVersions = Object.fromEntries(missingFromCache.flatMap((name) => {
+    const version = earlier?.componentFeedVersions?.[name];
+    return version ? [[name, version]] : [];
+  }));
   const oldest = [asOf, ...Object.values(feedCoverage)].reduce((a, b) =>
     timeValue(a) <= timeValue(b) ? a : b,
   );
@@ -224,6 +247,7 @@ function saveLocked(location, { alerts, asOf, missing, feedCoverage: incoming, f
     coverageAsOf: asOf,
     feedCoverage,
     feedOrder,
+    componentFeedVersions,
     missing: missingFromCache,
     lat: location.lat,
     lon: location.lon,

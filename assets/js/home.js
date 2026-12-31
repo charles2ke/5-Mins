@@ -238,8 +238,12 @@ function worldwideAlerts(shown) {
     )
     .sort((a, b) => {
       const time = (value) => typeof value === "number" ? value : Date.parse(value);
-      return time(a.result.feedCoverage[NOAA_SOURCE]) -
+      const difference = time(a.result.feedCoverage[NOAA_SOURCE]) -
         time(b.result.feedCoverage[NOAA_SOURCE]);
+      const firstOrder = a.result.feedOrder?.[NOAA_SOURCE];
+      const secondOrder = b.result.feedOrder?.[NOAA_SOURCE];
+      return difference || (Number.isSafeInteger(firstOrder) && Number.isSafeInteger(secondOrder)
+        ? firstOrder - secondOrder : 0);
     })
     .at(-1);
   const noaaSnapshot = freshNoaaSnapshot ?? savedNoaaSnapshot;
@@ -316,6 +320,8 @@ function syncSavedCheckIns(location) {
   location.alertIds = fresh.alertIds;
   location.alertValidity = fresh.alertValidity;
   location.alertsAsOf = fresh.alertsAsOf;
+  if (fresh.alertWatchChange) location.alertWatchChange = fresh.alertWatchChange;
+  else delete location.alertWatchChange;
   for (const person of location.people) {
     const saved = fresh.people.find(({ id }) => id === person.id);
     if (saved) person.safeAt = saved.safeAt;
@@ -346,9 +352,16 @@ async function retireEndedWarnings(location) {
   }
 }
 
+function alertSources(alert) {
+  return [...new Set(alert.components
+    ? alert.components.map((component) => component.source).filter(Boolean)
+    : (alert.sources?.length ? alert.sources.map(({ name }) => name).filter(Boolean)
+      : String(alert.source ?? "").split(" + ").filter(Boolean)))];
+}
+
 async function syncSafetyCheckIns(
   location,
-  { alerts, errors, alertIdsAtStart, asOf },
+  { alerts, errors, alertIdsAtStart, asOf, cached, watchChange, feedVersions },
   isStillCurrent,
 ) {
   if (alerts.length === 0 && errors.length > 0) return null;
@@ -360,15 +373,67 @@ async function syncSafetyCheckIns(
         return {
           ids: alert.ids,
           until: until === Infinity ? null : Number.isFinite(until) ? until : 0,
+          sources: alertSources(alert),
         };
       }),
       partial: errors.length > 0,
       alertIdsAtStart: alertIdsAtStart ?? location.alertIds,
-      asOf: Date.parse(asOf) || 0,
+      asOf: (typeof asOf === "number" ? asOf : Date.parse(asOf)) || 0,
+      cached,
+      watchChange,
+      feedVersions,
     },
     isStillCurrent,
   );
   return { resolved };
+}
+
+// A mixed snapshot is no newer than the oldest local feed it contains.
+function checkInSnapshot(location, result) {
+  const alerts = applyThresholds(
+    result.alerts.filter((alert) => !isWorldwideAlert(alert)),
+    location.watch,
+  ).shown;
+  const times = Object.entries(result.feedCoverage ?? {})
+    .filter(([name]) => name !== NOAA_SOURCE)
+    .map(([, value]) => typeof value === "number" ? value : Date.parse(value))
+    .filter(Number.isFinite);
+  const feedVersions = Object.fromEntries(
+    Object.entries(result.feedCoverage ?? {}).flatMap(([source, value]) => {
+      const time = typeof value === "number" ? value : Date.parse(value);
+      if (!Number.isFinite(time)) return [];
+      return [[source, { time, order: result.feedOrder?.[source] }]];
+    }),
+  );
+  for (const [source, version] of Object.entries(result.componentFeedVersions ?? {})) {
+    if (!feedVersions[source]) feedVersions[source] = version;
+  }
+  const legacyTime = typeof result.asOf === "number" ? result.asOf : Date.parse(result.asOf);
+  for (const alert of alerts) {
+    for (const source of alertSources(alert)) {
+      if (source && !result.missing?.includes(source) &&
+          !feedVersions[source] && Number.isFinite(legacyTime)) {
+        feedVersions[source] = { time: legacyTime };
+      }
+    }
+  }
+  return {
+    alerts,
+    errors: result.errors,
+    asOf: times.length ? Math.min(...times) : result.asOf,
+    feedVersions: Object.keys(feedVersions).length ? feedVersions : undefined,
+  };
+}
+
+function cacheIncludesFeeds(saved, coverage, order) {
+  return saved && Object.entries(coverage).every(([name, time]) => {
+    const savedTime = typeof saved.feedCoverage[name] === "number"
+      ? saved.feedCoverage[name] : Date.parse(saved.feedCoverage[name]);
+    if (!Number.isFinite(savedTime) || savedTime < time) return false;
+    return savedTime > time || !Number.isSafeInteger(order?.[name]) ||
+      !Number.isSafeInteger(saved.feedOrder?.[name]) ||
+      saved.feedOrder[name] >= order[name];
+  });
 }
 
 /* ---------------------------------------------------------------- filters */
@@ -1289,8 +1354,44 @@ function syncCollapsed() {
 }
 
 function render() {
-  for (const result of results.values()) {
+  for (const [id, result] of results) {
     result.alerts = result.alerts.map((alert) => refreshMergedAlert(alert));
+    const snapshot = result.checkInSnapshot;
+    if (snapshot && !retiringWarnings.has(id)) {
+      const refreshed = snapshot.alerts.map((alert) => refreshMergedAlert(alert));
+      const activeIds = new Set(refreshed.filter((alert) => isActive(alert))
+        .flatMap((alert) => alert.ids));
+      const ended = snapshot.lifetimes.flatMap((lifetime, index) =>
+        lifetime.active && !isActive(refreshed[index])
+          ? [{ ids: snapshot.alerts[index].ids.filter((alertId) => !activeIds.has(alertId)),
+              expectedUntil: lifetime.until,
+              sources: alertSources(snapshot.alerts[index]) }]
+          : [],
+      ).filter(({ ids }) => ids.length > 0);
+      if (ended.length) {
+        const location = locations.find((item) => item.id === id);
+        if (location) {
+          retiringWarnings.add(id);
+          reconcileCheckInAlerts(id, {
+            retireGroups: ended,
+            feedVersions: snapshot.feedVersions,
+            asOf: typeof snapshot.asOf === "number" ? snapshot.asOf : Date.parse(snapshot.asOf) || 0,
+          }, () => results.get(id) === result)
+            .then((saved) => {
+              if (saved) {
+                snapshot.alerts = refreshed;
+                snapshot.lifetimes.forEach((lifetime, index) => {
+                  if (!isActive(refreshed[index])) lifetime.active = false;
+                });
+                syncSavedCheckIns(location);
+              }
+            })
+            .finally(() => retiringWarnings.delete(id));
+        }
+      } else {
+        snapshot.alerts = refreshed;
+      }
+    }
   }
   renderFilters();
   renderStaleBanner();
@@ -1332,6 +1433,8 @@ function savedResult(location, errors) {
     asOf: saved?.asOf ?? null,
     missing: saved?.missing ?? [],
     feedCoverage: saved?.feedCoverage ?? {},
+    feedOrder: saved?.feedOrder ?? {},
+    componentFeedVersions: saved?.componentFeedVersions ?? {},
   };
 }
 
@@ -1400,18 +1503,20 @@ function refreshIsCurrent(generation, setup) {
   );
 }
 
-async function showAlertResult(location, result, alertIdsAtStart, generation, setup) {
+async function showAlertResult(location, result, alertIdsAtStart, generation, setup, watchChange) {
+  const snapshot = {
+    ...checkInSnapshot(location, result.checkInSource ?? result),
+    alertIdsAtStart,
+    cached: result.stale,
+    watchChange,
+  };
+  snapshot.lifetimes = snapshot.alerts.map((alert) => {
+    const until = activeUntil(alert);
+    return { active: isActive(alert), until: until === Infinity ? null : Number.isFinite(until) ? until : 0 };
+  });
   const checkInSave = await syncSafetyCheckIns(
     location,
-    {
-      alerts: applyThresholds(
-        result.alerts.filter((alert) => !isWorldwideAlert(alert)),
-        location.watch,
-      ).shown,
-      errors: result.errors,
-      alertIdsAtStart,
-      asOf: result.asOf,
-    },
+    snapshot,
     () => refreshIsCurrent(generation, setup),
   );
   if (!refreshIsCurrent(generation, setup)) return;
@@ -1428,6 +1533,7 @@ async function showAlertResult(location, result, alertIdsAtStart, generation, se
       );
     }
   }
+  result.checkInSnapshot = snapshot;
   results.set(location.id, result);
   render();
 }
@@ -1436,6 +1542,13 @@ async function loadAlertsFor(location, generation, setup) {
   if (!refreshIsCurrent(generation, setup)) return;
   results.set(location.id, { status: "loading", alerts: [], errors: [] });
   const alertIdsAtStart = [...(location.alertIds ?? [])];
+  const watchChange = location.alertWatchChange ? {
+    token: location.alertWatchChange,
+    watch: structuredClone(location.watch),
+    lat: location.lat,
+    lon: location.lon,
+    alertsAsOf: location.alertsAsOf ?? null,
+  } : null;
   try {
     // Older installs have IDs but no validity metadata. Recover the previous
     // period before a fresh response replaces the saved alert components.
@@ -1468,12 +1581,13 @@ async function loadAlertsFor(location, generation, setup) {
     });
     if (!refreshIsCurrent(generation, setup)) return;
     if (failed) {
-      await showAlertResult(location, savedResult(location, errors), alertIdsAtStart, generation, setup);
+      await showAlertResult(location, savedResult(location, errors), alertIdsAtStart, generation, setup, watchChange);
       return;
     }
     const asOf = new Date().toISOString();
     await saveAlerts(location, { alerts, asOf, missing, feedCoverage, feedOrder }, locations);
     if (!refreshIsCurrent(generation, setup)) return;
+    const saved = loadSavedAlerts(location);
     await showAlertResult(location, {
       status: "ready",
       alerts,
@@ -1482,7 +1596,12 @@ async function loadAlertsFor(location, generation, setup) {
       asOf,
       missing,
       noaaCompletionOrder,
-    }, alertIdsAtStart, generation, setup);
+      feedCoverage,
+      feedOrder,
+      checkInSource: cacheIncludesFeeds(saved, feedCoverage, feedOrder)
+        ? { ...saved, errors }
+        : { alerts, errors, asOf, missing, feedCoverage, feedOrder },
+    }, alertIdsAtStart, generation, setup, watchChange);
   } catch (error) {
     if (!refreshIsCurrent(generation, setup)) return;
     await showAlertResult(
@@ -1491,6 +1610,7 @@ async function loadAlertsFor(location, generation, setup) {
       alertIdsAtStart,
       generation,
       setup,
+      watchChange,
     );
   }
 }
