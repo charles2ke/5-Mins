@@ -352,6 +352,187 @@ test("imports only locations with valid coordinates", async ({ page }) => {
   expect(result.error).toBe("This export contains no usable locations.");
 });
 
+test("imports discard device-local alert state from every location", async ({
+  page,
+}) => {
+  await page.goto("/setup.html");
+  const result = await page.evaluate(async () => {
+    const { exportData, parseImport } = await import("/assets/js/transfer.js");
+    const localState = {
+      alertIds: ["seen"],
+      alertValidity: { seen: 123 },
+      alertsAsOf: 100,
+      alertWatchChange: "local-watch-change",
+      alertFeedVersions: { feed: { time: 100, order: 2 } },
+      alertIdVersions: { seen: { feed: { time: 100, order: 2 } } },
+    };
+    const saved = {
+      id: "saved",
+      name: "Saved",
+      lat: 1,
+      lon: 2,
+      people: [{ id: "person", name: "Ada", contact: "ada@example.com", safeAt: "2026-01-01T00:00:00.000Z" }],
+      ...localState,
+    };
+    const payload = {
+      app: "5-mins",
+      version: 1,
+      locations: [
+        saved,
+        {
+          id: "new",
+          name: "New",
+          lat: 3,
+          lon: 4,
+          people: [{ id: "new-person", name: "Grace", contact: "grace@example.com", safeAt: "2026-01-02T00:00:00.000Z" }],
+          ...localState,
+        },
+      ],
+    };
+    const exported = exportData([saved]);
+    const parsed = parseImport(JSON.stringify(payload));
+    return {
+      exportedLocation: exported.locations[0],
+      parsed: parsed.locations.map((location) => ({
+        alertIds: location.alertIds,
+        hasImportedState: [
+          "alertValidity",
+          "alertsAsOf",
+          "alertWatchChange",
+          "alertFeedVersions",
+          "alertIdVersions",
+        ].some((key) => Object.hasOwn(location, key)),
+        safeAt: location.people[0].safeAt,
+      })),
+    };
+  });
+
+  for (const key of [
+    "alertIds",
+    "alertValidity",
+    "alertsAsOf",
+    "alertWatchChange",
+    "alertFeedVersions",
+    "alertIdVersions",
+  ]) {
+    expect(result.exportedLocation).not.toHaveProperty(key);
+  }
+  expect(result.exportedLocation.people[0]).not.toHaveProperty("safeAt");
+  expect(result.parsed).toEqual([
+    {
+      alertIds: [],
+      hasImportedState: false,
+      safeAt: null,
+    },
+    {
+      alertIds: [],
+      hasImportedState: false,
+      safeAt: null,
+    },
+  ]);
+});
+
+test("import preview preserves local state and marks changed alert watches", async ({
+  page,
+}) => {
+  await page.goto("/setup.html");
+  const result = await page.evaluate(async () => {
+    const { mergeImport, parseImport } = await import("/assets/js/transfer.js");
+    const current = [{
+      id: "home",
+      name: "Home",
+      lat: 1,
+      lon: 2,
+      watch: {
+        radiusKm: null,
+        minSeverity: "Severe",
+        hazards: ["storm", "flood"],
+        critical: false,
+      },
+      alertIds: ["seen"],
+      alertValidity: { seen: 123 },
+      alertsAsOf: 100,
+      alertWatchChange: "pending-change",
+      alertFeedVersions: { feed: { time: 100, order: 2 } },
+      alertIdVersions: { seen: { feed: { time: 100, order: 2 } } },
+      people: [{
+        id: "person",
+        name: "Ada",
+        contact: "ada@example.com",
+        safeAt: "2026-01-01T00:00:00.000Z",
+      }],
+    }];
+    const original = JSON.stringify(current);
+    const imported = parseImport(JSON.stringify({
+      app: "5-mins",
+      version: 1,
+      locations: [{
+        id: "home",
+        name: "Home",
+        lat: 1,
+        lon: 2,
+        watch: {
+          radiusKm: null,
+          minSeverity: "Severe",
+          hazards: ["flood", "storm"],
+          critical: false,
+        },
+        alertWatchChange: "forged-change",
+        alertFeedVersions: { forged: { time: 999, order: 99 } },
+        alertIdVersions: { forged: { forged: { time: 999, order: 99 } } },
+        people: [
+          { id: "person", name: "Ada", contact: "ada@example.com" },
+          { id: "new-person", name: "Grace", contact: "grace@example.com" },
+        ],
+      }],
+    })).locations;
+    const preview = mergeImport(current, imported);
+    const confirm = mergeImport(current, imported);
+    const changed = parseImport(JSON.stringify({
+      app: "5-mins",
+      version: 1,
+      locations: [{
+        id: "home",
+        name: "Home",
+        lat: 1,
+        lon: 2,
+        watch: {
+          radiusKm: null,
+          minSeverity: "Severe",
+          hazards: ["storm"],
+          critical: false,
+        },
+        people: [{ id: "person", name: "Ada", contact: "ada@example.com" }],
+      }],
+    })).locations;
+    const changedMerge = mergeImport(current, changed);
+    return {
+      unchanged: JSON.stringify(current) === original,
+      previewState: preview.locations[0],
+      confirmState: confirm.locations[0],
+      changedWatchToken: changedMerge.locations[0].alertWatchChange,
+    };
+  });
+
+  expect(result.unchanged).toBe(true);
+  for (const merged of [result.previewState, result.confirmState]) {
+    expect(merged.alertIds).toEqual(["seen"]);
+    expect(merged.alertValidity).toEqual({ seen: 123 });
+    expect(merged.alertsAsOf).toBe(100);
+    expect(merged.alertFeedVersions).toEqual({ feed: { time: 100, order: 2 } });
+    expect(merged.alertIdVersions).toEqual({
+      seen: { feed: { time: 100, order: 2 } },
+    });
+    expect(merged.alertWatchChange).toBe("pending-change");
+    expect(merged.people.map(({ id, safeAt }) => [id, safeAt])).toEqual([
+      ["person", "2026-01-01T00:00:00.000Z"],
+      ["new-person", null],
+    ]);
+  }
+  expect(result.changedWatchToken).toEqual(expect.any(String));
+  expect(result.changedWatchToken).not.toBe("pending-change");
+});
+
 test("removes a location", async ({ page }) => {
   await addLocation(page);
   await page.getByRole("button", { name: "Remove location" }).click();

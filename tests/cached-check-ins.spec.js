@@ -69,6 +69,160 @@ test(`offline ${setting} change reconciles older cached warnings once`, async ({
 });
 }
 
+for (const setting of ["hazard", "severity"]) {
+test(`offline imported ${setting} broadening reconciles cached warnings`, async ({ page }) => {
+  const cacheTime = "2026-12-29T12:00:00.000Z";
+  const feedTime = Date.parse("2026-12-29T17:00:00.000Z");
+  const watch = setting === "hazard"
+    ? {
+        radiusKm: null,
+        minSeverity: "Severe",
+        hazards: ["flood"],
+        critical: false,
+      }
+    : {
+        radiusKm: null,
+        minSeverity: "Extreme",
+        hazards: ["storm"],
+        critical: false,
+      };
+  const place = {
+    ...miami,
+    watch,
+    alertIds: ["current"],
+    alertValidity: { current: null },
+    alertsAsOf: feedTime,
+    people: [{ ...miami.people[0], safeAt: cacheTime }],
+  };
+  await page.clock.setFixedTime(new Date("2026-12-29T18:00:00.000Z"));
+  await seed(page, [place]);
+  await page.addInitScript(({ location, asOf }) => {
+    localStorage.setItem("5-mins.alerts.v1", JSON.stringify({
+      [location.id]: {
+        alerts: [{
+          id: "storm",
+          ids: ["storm"],
+          source: "US National Weather Service",
+          event: "Hurricane Warning",
+          headline: "Cached storm warning",
+          severity: "Severe",
+          hazard: "storm",
+          effective: asOf,
+          expires: "2026-12-30T10:00:00.000Z",
+        }],
+        asOf,
+        missing: [],
+        lat: location.lat,
+        lon: location.lon,
+        radiusKm: null,
+      },
+    }));
+  }, { location: place, asOf: cacheTime });
+  await page.route("https://**/*", (route) => route.abort());
+  await page.goto("/setup.html");
+  await page.locator("#import-input").setInputFiles({
+    name: "broader-watch.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify({
+      app: "5-mins",
+      version: 1,
+      locations: [{
+        ...miami,
+        watch: {
+          radiusKm: null,
+          minSeverity: "Severe",
+          hazards: setting === "hazard" ? ["flood", "storm"] : ["storm"],
+          critical: false,
+        },
+      }],
+    })),
+  });
+  await page.getByRole("button", { name: "Import", exact: true }).click();
+  const imported = await page.evaluate(() =>
+    JSON.parse(localStorage.getItem("5-mins.locations.v1"))[0],
+  );
+  expect(imported.alertWatchChange).toEqual(expect.any(String));
+  expect(imported.alertIds).toEqual(["current"]);
+  expect(imported.people[0].safeAt).toBe(cacheTime);
+
+  await page.goto("/");
+  await expect(page.locator("[data-alerts] [data-alert]")).toContainText(
+    "Cached storm warning",
+  );
+  await expect(page.getByRole("button", { name: "I'm safe: Ada Lovelace" })).toBeVisible();
+  const saved = await page.evaluate(() => ({
+    location: JSON.parse(localStorage.getItem("5-mins.locations.v1"))[0],
+    cache: JSON.parse(localStorage.getItem("5-mins.alerts.v1")).miami,
+  }));
+  expect(saved.location.alertIds.sort()).toEqual(["current", "storm"]);
+  expect(saved.location.alertValidity.current).toBeNull();
+  expect(saved.location.alertsAsOf).toBe(feedTime);
+  expect(saved.location.people[0].safeAt).toBeNull();
+  expect(saved.location.alertWatchChange).toBeUndefined();
+  expect(saved.cache.asOf).toBe(cacheTime);
+  await expect(page.locator("[data-stale]:visible").first()).toContainText("may be stale");
+});
+}
+
+test("unchanged import preserves state against an equal-time stale feed version", async ({ page }) => {
+  const asOf = Date.now();
+  const safeAt = "2026-12-29T12:00:00.000Z";
+  const place = {
+    ...miami,
+    watch: {
+      radiusKm: null,
+      minSeverity: "Severe",
+      hazards: ["storm", "flood"],
+      critical: false,
+    },
+    alertIds: ["current"],
+    alertValidity: { current: asOf + 60_000 },
+    alertsAsOf: asOf,
+    alertFeedVersions: { A: { time: asOf, order: 2 } },
+    alertIdVersions: { current: { A: { time: asOf, order: 2 } } },
+    people: [{ ...miami.people[0], safeAt }],
+  };
+  await seed(page, [place]);
+  await page.goto("/setup.html");
+  await page.locator("#import-input").setInputFiles({
+    name: "unchanged-watch.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify({
+      app: "5-mins",
+      version: 1,
+      locations: [{ ...miami, watch: place.watch }],
+    })),
+  });
+  await page.getByRole("button", { name: "Import", exact: true }).click();
+  const result = await page.evaluate(async ({ id, asOf }) => {
+    const { loadLocations, reconcileCheckInAlerts } = await import("/assets/js/store.js");
+    const before = loadLocations()[0];
+    const stale = await reconcileCheckInAlerts(id, {
+      groups: [{ ids: ["current"], sources: ["A"], until: asOf + 1 }],
+      partial: false,
+      asOf,
+      alertIdsAtStart: ["current"],
+      feedVersions: { A: { time: asOf, order: 1 } },
+    });
+    return { before, stale };
+  }, { id: place.id, asOf });
+
+  expect(result.before.alertIds).toEqual(["current"]);
+  expect(result.before.alertFeedVersions).toEqual({ A: { time: asOf, order: 2 } });
+  expect(result.before.alertIdVersions).toEqual({
+    current: { A: { time: asOf, order: 2 } },
+  });
+  expect(result.before.alertValidity.current).toBe(asOf + 60_000);
+  expect(result.before.people[0].safeAt).toBe(safeAt);
+  expect(result.stale.alertIds).toEqual(["current"]);
+  expect(result.stale.alertFeedVersions).toEqual({ A: { time: asOf, order: 2 } });
+  expect(result.stale.alertIdVersions).toEqual({
+    current: { A: { time: asOf, order: 2 } },
+  });
+  expect(result.stale.alertValidity.current).toBe(asOf + 60_000);
+  expect(result.stale.people[0].safeAt).toBe(safeAt);
+});
+
 test("offline cached alerts reset check-ins without refreshing the cache age", async ({ page }) => {
   const place = {
     ...miami,

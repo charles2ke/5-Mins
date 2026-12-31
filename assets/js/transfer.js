@@ -12,17 +12,41 @@ const HASH_PREFIX = "#import=";
 /** Longer links make a QR code too dense for a phone camera. */
 const MAX_QR_LENGTH = 1200;
 export const MAX_IMPORT_BYTES = 1024 * 1024;
+const ALERT_WATCH_STATE_KEYS = [
+  "alertIds",
+  "alertValidity",
+  "alertsAsOf",
+  "alertWatchChange",
+  "alertFeedVersions",
+  "alertIdVersions",
+];
 
-/** The export, without the check-ins and seen alerts of this device. */
+function createAlertWatchChangeToken() {
+  return globalThis.crypto?.randomUUID?.() ??
+    `watch-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+function changesAlertWatch(existing, incoming) {
+  return existing.minSeverity !== incoming.minSeverity ||
+    JSON.stringify([...existing.hazards].sort()) !==
+      JSON.stringify([...incoming.hazards].sort());
+}
+
+/** The export, without device-local check-ins or alert reconciliation state. */
 export function exportData(locations) {
   return {
     app: APP,
     version: VERSION,
     exportedAt: new Date().toISOString(),
-    locations: locations.map(({ alertIds, alertValidity, alertsAsOf, people, ...location }) => ({
-      ...location,
-      people: people.map(({ safeAt, ...person }) => person),
-    })),
+    locations: locations.map(({ people, ...location }) => {
+      for (const key of ALERT_WATCH_STATE_KEYS) {
+        delete location[key];
+      }
+      return {
+        ...location,
+        people: people.map(({ safeAt, ...person }) => person),
+      };
+    }),
   };
 }
 
@@ -57,9 +81,9 @@ export function parseImport(text) {
       const location = normaliseLocation({
         ...withTextId(entry),
         people: people.map((person) => ({ ...withTextId(person), safeAt: null })),
-        alertIds: [],
-        alertValidity: undefined,
-        alertsAsOf: undefined,
+        ...Object.fromEntries(
+          ALERT_WATCH_STATE_KEYS.map((key) => [key, undefined]),
+        ),
       });
       skipped += people.length - location.people.length;
       locations.push(location);
@@ -94,12 +118,18 @@ export function mergeImport(current, incoming) {
     }
     const existing = merged[index];
     replaced += 1;
+    const alertWatchChange = changesAlertWatch(existing.watch, location.watch)
+      ? createAlertWatchChangeToken()
+      : existing.alertWatchChange;
     merged[index] = {
       ...location,
       id: existing.id,
       alertIds: existing.alertIds,
       alertValidity: existing.alertValidity,
       alertsAsOf: existing.alertsAsOf,
+      alertWatchChange,
+      alertFeedVersions: existing.alertFeedVersions,
+      alertIdVersions: existing.alertIdVersions,
       people: location.people.map((person) => ({
         ...person,
         safeAt:

@@ -125,7 +125,9 @@ The site is published automatically from `main`.
   minimum severity also hides events without a rating, such as most of NASA
   EONET, and US weather warnings follow the official zones, not the radius.
 - **Move to another device**: export locations, people and alert settings to a
-  JSON file, a link or a QR code, and import them after a preview.
+  JSON file, a link or a QR code, and import them after a preview. Importing
+  updates matching locations while keeping this device's check-ins and seen
+  alerts.
 
 ### Everywhere
 
