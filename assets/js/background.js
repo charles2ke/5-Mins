@@ -176,8 +176,17 @@ async function checkPlace(place, seenRank, registration) {
       ) {
         continue;
       }
+      const current = (await loadPlaces()).find(({ id }) => id === place.id);
+      if (
+        !current ||
+        current.lat !== place.lat ||
+        current.lon !== place.lon ||
+        JSON.stringify(current.watch) !== JSON.stringify(place.watch)
+      ) {
+        return;
+      }
       await registration.showNotification(
-        `${alert.severity}: ${alert.event} — ${place.name}`,
+        `${alert.severity}: ${alert.event} — ${current.name}`,
         {
           body: [
             alert.headline,

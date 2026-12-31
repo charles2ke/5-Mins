@@ -210,3 +210,83 @@ test("does not notify an alert marked seen while feed requests are pending", asy
 
   expect(await page.evaluate(() => notificationAttemptsForTest)).toEqual([]);
 });
+
+for (const [description, change] of [
+  ["removed", null],
+  ["latitude changed", { lat: 26 }],
+  ["longitude changed", { lon: -81 }],
+  ["radius changed", { watch: { hazards: ["storm"], radiusKm: 50 } }],
+  ["severity changed", { watch: { hazards: ["storm"], minSeverity: "Extreme" } }],
+  ["hazards changed", { watch: { hazards: ["flood"] } }],
+  ["critical setting changed", { watch: { hazards: ["storm"], critical: true } }],
+]) {
+  test(`does not notify when the watch is ${description} during a fetch`, async ({
+    page,
+  }) => {
+    const feeds = await stub(page, { weather: [weatherAlert("watch-change")] });
+    let releaseWeather;
+    let weatherPendingResolve;
+    const weatherPending = new Promise((resolve) => {
+      weatherPendingResolve = resolve;
+    });
+    await page.route("https://api.weather.gov/**", async (route) => {
+      weatherPendingResolve();
+      await new Promise((resolve) => { releaseWeather = resolve; });
+      await route.fulfill({ json: { features: feeds.weather } });
+    });
+
+    await page.goto("/setup.html");
+    await page.evaluate(async () => {
+      const { savePlaces } = await import("/assets/js/watch-db.js");
+      const { checkPlaces } = await import("/assets/js/background.js");
+      localStorage.setItem("5-mins.locations.v1", JSON.stringify([{
+        id: "miami", name: "Miami home", lat: 25.7617, lon: -80.1918,
+        watch: { hazards: ["storm"] },
+      }]));
+      await savePlaces();
+      globalThis.notificationAttemptsForTest = [];
+      globalThis.backgroundCheckForTest = checkPlaces({
+        showNotification: async (...args) => notificationAttemptsForTest.push(args),
+      });
+    });
+    await weatherPending;
+    await page.evaluate(async (change) => {
+      const key = "5-mins.locations.v1";
+      const [place] = JSON.parse(localStorage.getItem(key));
+      localStorage.setItem(key, JSON.stringify(change ? [{ ...place, ...change }] : []));
+      await (await import("/assets/js/watch-db.js")).savePlaces();
+    }, change);
+    releaseWeather();
+    await page.evaluate(() => backgroundCheckForTest);
+    expect(await page.evaluate(async () => ({
+      attempts: notificationAttemptsForTest.length,
+      rank: (await (await import("/assets/js/watch-db.js")).loadSeen())(
+        "miami", "urn:oid:watch-change",
+      ),
+    }))).toEqual({ attempts: 0, rank: Infinity });
+  });
+}
+
+test("rechecks the saved watch before each notification", async ({ page }) => {
+  await stub(page, { weather: [weatherAlert("first"), weatherAlert("second")] });
+  await page.goto("/setup.html");
+  const attempts = await page.evaluate(async () => {
+    const { savePlaces } = await import("/assets/js/watch-db.js");
+    const { checkPlaces } = await import("/assets/js/background.js");
+    localStorage.setItem("5-mins.locations.v1", JSON.stringify([{
+      id: "miami", name: "Miami home", lat: 25.7617, lon: -80.1918,
+      watch: { hazards: ["storm"] },
+    }]));
+    await savePlaces();
+    const attempts = [];
+    await checkPlaces({
+      showNotification: async (title) => {
+        attempts.push(title);
+        localStorage.setItem("5-mins.locations.v1", "[]");
+        await savePlaces();
+      },
+    });
+    return attempts;
+  });
+  expect(attempts).toHaveLength(1);
+});
