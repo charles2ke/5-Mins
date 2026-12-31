@@ -127,7 +127,8 @@ The site is published automatically from `main`.
 - **Move to another device**: export locations, people and alert settings to a
   JSON file, a link or a QR code, and import them after a preview. Importing
   updates matching locations while keeping this device's check-ins and seen
-  alerts.
+  alerts when their coordinates are unchanged. Moving a location resets its
+  coordinate-specific check-ins and alert history.
 
 ### Everywhere
 
