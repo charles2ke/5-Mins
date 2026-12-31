@@ -312,51 +312,33 @@ test("the home expiry scheduler ends a recent sighting after its 24-hour window"
   await expect(page.locator("[data-past-alerts] [data-alert]")).toHaveCount(1);
 });
 
-test("reconsiders a future source end on screen and in saved alerts", async ({
+test("keeps explicitly current GDACS reports active after todate", async ({
   page,
 }) => {
   await page.clock.install();
   await stub(page, {
-    gdacs: [
-      gdacsEvent("TC", 42, {
-        fromdate: ago(3 * HOUR).toISOString(),
-        todate: ago(-2 * HOUR).toISOString(),
-        iscurrent: "true",
-      }),
-    ],
-    eonet: [
-      {
-        id: "EONET_future_end",
-        title: "Storm",
-        closed: null,
-        categories: [{ id: "severeStorms", title: "Severe storms" }],
-        geometry: [
-          {
-            date: ago(HOUR).toISOString(),
-            type: "Point",
-            coordinates: [-80.35, 25.45],
-          },
-        ],
-      },
-    ],
+    gdacs: [gdacsEvent("TC", 42, {
+      fromdate: ago(3 * HOUR).toISOString(),
+      todate: ago(-2 * HOUR).toISOString(),
+      iscurrent: "true",
+    })],
   });
   await seed(page, [miami]);
   await page.goto("/");
   await expect(page.locator("[data-alerts] [data-alert]")).toHaveCount(1);
 
-  await page.clock.runFor(3 * HOUR);
-  await expect(page.locator("[data-alerts] [data-alert]")).toHaveCount(0);
-  await expect(page.locator("[data-past-alerts] [data-alert]")).toHaveCount(1);
+  await page.clock.fastForward(3 * HOUR);
+  await expect(page.locator("[data-alerts] [data-alert]")).toHaveCount(1);
   const savedIsActive = await page.evaluate(async () => {
     const { loadLocations } = await import("/assets/js/store.js");
     const { loadSavedAlerts } = await import("/assets/js/alert-cache.js");
     const { isActive } = await import("/assets/js/alerts.js");
     return isActive(loadSavedAlerts(loadLocations()[0]).alerts[0]);
   });
-  expect(savedIsActive).toBe(false);
+  expect(savedIsActive).toBe(true);
 });
 
-test("a merged future end retires open IDs and reopening resets safety", async ({ page }) => {
+test("an explicit GDACS closure retires alerts and reopening resets safety", async ({ page }) => {
   await page.clock.install();
   const feeds = await stub(page, {
     gdacs: [gdacsEvent("TC", 42, {
@@ -364,11 +346,6 @@ test("a merged future end retires open IDs and reopening resets safety", async (
       todate: ago(-2 * HOUR).toISOString(),
       iscurrent: "true",
     })],
-    eonet: [{
-      id: "EONET_future_end", title: "Storm", closed: null,
-      categories: [{ id: "severeStorms", title: "Severe storms" }],
-      geometry: [{ date: ago(HOUR).toISOString(), type: "Point", coordinates: [-80.35, 25.45] }],
-    }],
   });
   await seed(page, [miami]);
   await page.goto("/");
@@ -377,9 +354,15 @@ test("a merged future end retires open IDs and reopening resets safety", async (
   const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem("5-mins.locations.v1"))[0]);
   await expect.poll(async () => (await stored()).people[0].safeAt).not.toBeNull();
   await page.clock.fastForward(3 * HOUR);
+  await expect(page.locator("[data-alerts] [data-alert]")).toHaveCount(1);
+  expect((await stored()).people[0].safeAt).not.toBeNull();
+  feeds.gdacs[0].properties.iscurrent = "false";
+  feeds.gdacs[0].properties.todate = ago(HOUR).toISOString();
+  await page.getByRole("button", { name: "Refresh alerts" }).click();
+  await expect(page.locator("[data-alerts] [data-alert]")).toHaveCount(0);
   await expect(page.locator("[data-past-alerts] [data-alert]")).toHaveCount(1);
   await expect.poll(async () => (await stored()).alertIds).toEqual([]);
-  feeds.gdacs[0].properties.todate = ago(-4 * HOUR).toISOString();
+  feeds.gdacs[0].properties.iscurrent = "true";
   await page.getByRole("button", { name: "Refresh alerts" }).click();
   await expect(page.locator("[data-alerts] [data-alert]")).toHaveCount(1);
   await expect.poll(async () => (await stored()).people[0].safeAt).toBeNull();

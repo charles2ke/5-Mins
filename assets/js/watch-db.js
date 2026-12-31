@@ -1,4 +1,4 @@
-import { loadLocationsStrict, STORAGE_KEY } from "./store.js";
+import { loadLocationsStrict, STORAGE_KEY } from "./store.js?v=20261231";
 
 /**
  * What the background check needs, in IndexedDB because a service worker

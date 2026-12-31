@@ -1,5 +1,5 @@
-import { createCityAutocomplete } from "./autocomplete.js";
-import { hazardLabel, HAZARDS } from "./hazards.js";
+import { createCityAutocomplete } from "./autocomplete.js?v=20261231";
+import { hazardLabel, HAZARDS } from "./hazards.js?v=20261231";
 import {
   followOtherTabs,
   loadLocations,
@@ -9,8 +9,8 @@ import {
   normalisePerson,
   normaliseWatch,
   saveLocations,
-} from "./store.js";
-import { describePlace } from "./places.js";
+} from "./store.js?v=20261231";
+import { describePlace } from "./places.js?v=20261231";
 import {
   drawQrCode,
   exportData,
@@ -19,8 +19,8 @@ import {
   mergeImport,
   parseImport,
   readImportHash,
-} from "./transfer.js";
-import { savePlaces } from "./watch-db.js";
+} from "./transfer.js?v=20261231";
+import { savePlaces } from "./watch-db.js?v=20261231";
 
 const locationForm = document.querySelector("#location-form");
 const locationFormError = document.querySelector("#location-form-error");

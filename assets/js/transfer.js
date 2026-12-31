@@ -3,8 +3,8 @@
  * into the fragment of a link (and its QR code), which browsers never send to
  * a server.
  */
-import { qrcode } from "./vendor/qrcode-generator.js";
-import { normaliseLocation } from "./store.js";
+import { qrcode } from "./vendor/qrcode-generator.js?v=20261231";
+import { normaliseLocation } from "./store.js?v=20261231";
 
 const APP = "5-mins";
 const VERSION = 1;

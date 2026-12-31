@@ -82,7 +82,9 @@ if (
   // Only browsers with Periodic Background Sync get the worker that can check
   // the feeds while the app is closed; it includes everything sw.js does.
   const background = "PeriodicSyncManager" in globalThis;
-  const worker = background ? "../../sw-background.js" : "../../sw.js";
+  const worker = background
+    ? "../../sw-background.js?v=20261231"
+    : "../../sw.js?v=20261231";
   globalThis.addEventListener("load", () => {
     navigator.serviceWorker
       // Resolved against this module so the app also works from a subfolder,

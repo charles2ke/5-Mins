@@ -3,9 +3,9 @@
  * cannot do it. Used by the switch on the install page and by the status line
  * on the home page.
  */
-import { CHECK_TAG } from "./background.js";
-import { loadLocationsStrict, STORAGE_KEY } from "./store.js";
-import { savePlaces } from "./watch-db.js";
+import { CHECK_TAG } from "./background.js?v=20261231";
+import { loadLocationsStrict, STORAGE_KEY } from "./store.js?v=20261231";
+import { savePlaces } from "./watch-db.js?v=20261231";
 
 /** How often to ask for a check; the browser decides, usually far less often. */
 const MIN_INTERVAL_MS = 60 * 60 * 1000;

@@ -1,4 +1,4 @@
-import { loadSavedAlerts, saveAlerts } from "./alert-cache.js";
+import { loadSavedAlerts, saveAlerts } from "./alert-cache.js?v=20261231";
 import {
   activeUntil,
   ALERT_WINDOW_DAYS,
@@ -8,28 +8,28 @@ import {
   isWorldwideAlert,
   SEVERITY_ORDER,
   WORLDWIDE_AREA,
-} from "./alerts.js";
-import { markAlertsSeen } from "./background.js";
-import { checklistsFor, helpLinksFor, PREPARE_LINKS } from "./guidance.js";
-import { hazardLabel } from "./hazards.js";
-import { mergeAlerts, nextAlertTransition, refreshMergedAlert } from "./merge.js";
-import { describePlace, matchesFilters, placeKey, placeOptions } from "./places.js";
-import { buildWarning, shareWarning, warningLink } from "./notify.js";
+} from "./alerts.js?v=20261231";
+import { markAlertsSeen } from "./background.js?v=20261231";
+import { checklistsFor, helpLinksFor, PREPARE_LINKS } from "./guidance.js?v=20261231";
+import { hazardLabel } from "./hazards.js?v=20261231";
+import { mergeAlerts, nextAlertTransition, refreshMergedAlert } from "./merge.js?v=20261231";
+import { describePlace, matchesFilters, placeKey, placeOptions } from "./places.js?v=20261231";
+import { buildWarning, shareWarning, warningLink } from "./notify.js?v=20261231";
 import {
   followOtherTabs,
   loadLocations,
   loadLocationsStrict,
   reconcileCheckInAlerts,
   saveCheckIns,
-} from "./store.js";
-import { drawGraticule, drawLand, drawMarkers } from "./worldmap.js";
+} from "./store.js?v=20261231";
+import { drawGraticule, drawLand, drawMarkers } from "./worldmap.js?v=20261231";
 import {
   createWeatherIcon,
   fetchWeather,
   formatTemperature,
   isRoughWeather,
-} from "./weather.js";
-import { savePlaces } from "./watch-db.js";
+} from "./weather.js?v=20261231";
+import { savePlaces } from "./watch-db.js?v=20261231";
 
 const refreshButton = document.querySelector("#refresh-alerts");
 const clearFiltersButton = document.querySelector("#clear-filters");

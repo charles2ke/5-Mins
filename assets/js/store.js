@@ -1,5 +1,5 @@
-import { isHazard } from "./hazards.js";
-import { withStorageLock } from "./storage-lock.js";
+import { isHazard } from "./hazards.js?v=20261231";
+import { withStorageLock } from "./storage-lock.js?v=20261231";
 
 const STORAGE_KEY = "5-mins.locations.v1";
 const WRITE_LOCK_DB = "5-mins";

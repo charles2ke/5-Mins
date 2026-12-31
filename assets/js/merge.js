@@ -1,4 +1,4 @@
-import { activeUntil, distanceKm, severityRank, timeValue } from "./alerts.js";
+import { activeUntil, distanceKm, severityRank, timeValue } from "./alerts.js?v=20261231";
 
 const MINUTE = 60 * 1000;
 const DAY = 24 * 60 * MINUTE;

@@ -1,4 +1,4 @@
-import { MIN_QUERY_LENGTH, searchCities } from "./cities.js";
+import { MIN_QUERY_LENGTH, searchCities } from "./cities.js?v=20261231";
 
 /** How long typing pauses before a lookup is sent. */
 const DEBOUNCE_MS = 250;

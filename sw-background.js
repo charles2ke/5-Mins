@@ -3,8 +3,8 @@
  * does, plus a check of the alert feeds while no page is open. It is a
  * module worker, which not every browser runs, so the others keep sw.js.
  */
-import "./sw.js";
-import { CHECK_TAG, checkPlaces } from "./assets/js/background.js";
+import "./sw.js?v=20261231";
+import { CHECK_TAG, checkPlaces } from "./assets/js/background.js?v=20261231";
 
 self.addEventListener("periodicsync", (event) => {
   if (event.tag === CHECK_TAG) {

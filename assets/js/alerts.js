@@ -2,9 +2,9 @@ import {
   hazardFromEonet,
   hazardFromGdacs,
   hazardFromName,
-} from "./hazards.js";
-import { mergeAlerts } from "./merge.js";
-import { nextCoverageOrder } from "./watch-db.js";
+} from "./hazards.js?v=20261231";
+import { mergeAlerts } from "./merge.js?v=20261231";
+import { nextCoverageOrder } from "./watch-db.js?v=20261231";
 
 const NWS_ENDPOINT = "https://api.weather.gov/alerts";
 const USGS_ENDPOINT = "https://earthquake.usgs.gov/fdsnws/event/1/query";
@@ -448,8 +448,8 @@ function gdacsReportUrl(props) {
 
 /**
  * What GDACS says about the end of an event. `todate` is the last day the
- * event was reported, not an expiry, so it only counts as an end once GDACS
- * also says the event is over, or when it lies in the future.
+ * event was reported, not an expiry, so a report explicitly marked current
+ * stays open regardless of that date.
  */
 function gdacsEnd(props, now) {
   const until = toIsoDate(props.todate);
@@ -457,10 +457,11 @@ function gdacsEnd(props, now) {
   if (props.eventtype === "EQ") return { expires: null, ongoing: null };
   const current = String(props.iscurrent ?? "").toLowerCase();
   if (current === "false") return { expires: until, ongoing: false };
+  if (current === "true") return { expires: null, ongoing: true };
   if (until && Date.parse(until) > now.getTime()) {
     return { expires: until, ongoing: null };
   }
-  return { expires: null, ongoing: current === "true" ? true : null };
+  return { expires: null, ongoing: null };
 }
 
 function mapGdacsAlerts(payload, { lat, lon, now, radiusKm }) {

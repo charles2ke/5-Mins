@@ -1,6 +1,6 @@
-import { severityRank } from "./alerts.js";
-import { mergeAlerts, refreshMergedAlert } from "./merge.js";
-import { withStorageLock } from "./storage-lock.js";
+import { severityRank } from "./alerts.js?v=20261231";
+import { mergeAlerts, refreshMergedAlert } from "./merge.js?v=20261231";
+import { withStorageLock } from "./storage-lock.js?v=20261231";
 
 /**
  * The alerts of the last successful refresh, kept so an offline reader sees

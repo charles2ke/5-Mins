@@ -5,8 +5,8 @@ import {
   isActive,
   isWorldwideAlert,
   severityRank,
-} from "./alerts.js";
-import { loadPlaces, loadSeen, markSeen } from "./watch-db.js";
+} from "./alerts.js?v=20261231";
+import { loadPlaces, loadSeen, markSeen } from "./watch-db.js?v=20261231";
 
 /** Tag of the periodic background check. */
 export const CHECK_TAG = "5-mins-check";
