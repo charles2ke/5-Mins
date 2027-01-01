@@ -17,7 +17,7 @@ const APP_SHELL = [
   "./sources.html",
   "./install.html",
   "./manifest.webmanifest",
-  "./assets/styles.css",
+  "./assets/styles.css?v=20261231",
   "./assets/js/home.js?v=20261231",
   "./assets/js/setup.js?v=20261231",
   "./assets/js/alert-cache.js?v=20261231",
