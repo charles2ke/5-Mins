@@ -79,12 +79,20 @@ if (
   "serviceWorker" in navigator &&
   ["http:", "https:"].includes(globalThis.location.protocol)
 ) {
+  // Only browsers with Periodic Background Sync get the worker that can check
+  // the feeds while the app is closed; it includes everything sw.js does.
+  const background = "PeriodicSyncManager" in globalThis;
+  const worker = background
+    ? "../../sw-background.js?v=20261231"
+    : "../../sw.js?v=20261231";
   globalThis.addEventListener("load", () => {
     navigator.serviceWorker
       // Resolved against this module so the app also works from a subfolder,
       // such as the project page at /5-Mins/. The default scope is that same
       // folder, which covers the whole app.
-      .register(new URL("../../sw.js", import.meta.url))
+      .register(new URL(worker, import.meta.url), {
+        type: background ? "module" : "classic",
+      })
       .catch(() => {
         // Offline support is a bonus: the app keeps working without it.
       });

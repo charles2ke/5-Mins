@@ -14,7 +14,7 @@
     <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#f1f5f9" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#0f172a" media="(prefers-color-scheme: dark)" />
-    <link rel="stylesheet" href="assets/styles.css" />
+    <link rel="stylesheet" href="assets/styles.css?v=20261231" />
     <link rel="manifest" href="manifest.webmanifest" />
     <link rel="icon" href="assets/icons/icon.svg" type="image/svg+xml" />
     <link rel="icon" href="assets/icons/icon-192.png" sizes="192x192" />
@@ -106,6 +106,56 @@
           <a href="setup.html">setup page</a>.
         </p>
       </section>
+
+      <section class="panel" id="background-panel" aria-labelledby="background-heading">
+        <div class="panel-header">
+          <h2 id="background-heading">Alerts while 5-Mins is closed</h2>
+          <button
+            type="button"
+            id="background-toggle"
+            class="switch"
+            role="switch"
+            aria-checked="false"
+            hidden
+          >
+            <span class="switch-track" aria-hidden="true"
+              ><span class="switch-thumb"></span
+            ></span>
+            Background alerts
+          </button>
+        </div>
+        <p id="background-status" class="note" role="status">
+          Checking what this browser can do&hellip;
+        </p>
+        <p>
+          <strong>Do not rely on this as your only warning.</strong> 5-Mins has
+          no server that could wake your device. Some browsers let an installed
+          app check the feeds from time to time, but the browser alone decides
+          when: often no more than once or twice a day. Keep official emergency
+          alerts turned on in your phone settings.
+        </p>
+        <ul class="platforms">
+          <li><strong>Android, Windows, macOS and Linux with Chrome or Edge</strong> &mdash; can check in the background once 5-Mins is installed and used regularly. The timing is up to the browser.</li>
+          <li><strong>iPhone and iPad, any browser</strong> &mdash; background alerts are unsupported. Load Home or manually refresh it to discover new alerts.</li>
+          <li><strong>Safari on macOS, and Firefox</strong> &mdash; background alerts are unsupported. Load Home or manually refresh it to discover new alerts.</li>
+        </ul>
+        <p class="note">
+          You are notified of new Severe and Extreme alerts for your locations,
+          within the <a href="setup.html">alert settings</a> of each one.
+          Worldwide space weather is left out. The check runs on your device and
+          asks the same public feeds as the map.
+        </p>
+        <h3>Do Not Disturb</h3>
+        <p class="note">
+          A web app cannot override Do Not Disturb. To let 5-Mins through on
+          Android, open the notification settings of the app and allow it to
+          interrupt or override Do Not Disturb, if your device offers that. On a
+          computer, add the browser or 5-Mins to the apps allowed during focus
+          or quiet hours. Marking a location as <em>Critical</em> on the setup
+          page asks for its notifications to stay on screen until you dismiss
+          them.
+        </p>
+      </section>
     </main>
 
     <footer class="site-footer">
@@ -115,7 +165,8 @@
       </p>
     </footer>
 
-    <script type="module" src="assets/js/theme.js"></script>
-    <script type="module" src="assets/js/pwa.js"></script>
+    <script type="module" src="assets/js/theme.js?v=20261231"></script>
+    <script type="module" src="assets/js/pwa.js?v=20261231"></script>
+    <script type="module" src="assets/js/background-alerts.js?v=20261231"></script>
   </body>
 </html>

@@ -14,7 +14,7 @@
     <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#f1f5f9" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#0f172a" media="(prefers-color-scheme: dark)" />
-    <link rel="stylesheet" href="assets/styles.css" />
+    <link rel="stylesheet" href="assets/styles.css?v=20261231" />
     <link rel="manifest" href="manifest.webmanifest" />
     <link rel="icon" href="assets/icons/icon.svg" type="image/svg+xml" />
     <link rel="icon" href="assets/icons/icon-192.png" sizes="192x192" />
@@ -165,10 +165,62 @@
           <h2 id="locations-heading">Locations &amp; people</h2>
           <a class="button-link" href="./">See the alert map</a>
         </div>
+        <p id="background-sync-warning" class="error" role="alert" hidden></p>
         <p id="empty-state" class="empty">
           No locations yet. Add one above to start watching for alerts.
         </p>
         <ul id="locations" class="locations"></ul>
+      </section>
+
+      <section class="panel" id="transfer-panel" aria-labelledby="transfer-heading">
+        <h2 id="transfer-heading">Move to another device</h2>
+        <p class="note">
+          Everything you set up lives in this browser only. Export it to bring
+          your locations, people and alert settings to a new phone, or to keep a
+          backup.
+        </p>
+        <div class="actions">
+          <button type="button" id="export-file">Export to a file</button>
+          <button type="button" id="export-link">Show link and QR code</button>
+          <button type="button" id="import-file">Import a file</button>
+          <input
+            type="file"
+            id="import-input"
+            accept="application/json,.json"
+            aria-label="Export file to import"
+            hidden
+          />
+        </div>
+        <p id="transfer-status" class="hint" role="status"></p>
+        <p id="transfer-error" class="error" role="alert" hidden></p>
+
+        <div id="share-export" hidden>
+          <p class="note">
+            <strong>Keep this private.</strong> The link and the QR code contain
+            the names and contacts of your people; anyone who has them can read
+            them. Open the link in the browser you use 5-Mins in. An app
+            installed on an iPhone or iPad may keep its own storage: import a
+            file inside the app instead.
+          </p>
+          <div class="field">
+            <label for="export-url">Import link</label>
+            <input id="export-url" type="text" readonly />
+          </div>
+          <p id="qr-note" class="note" hidden>
+            There is too much data for a QR code. Use the link or the file.
+          </p>
+          <div id="qr-code" class="qr-code"></div>
+        </div>
+
+        <div id="import-preview" role="group" aria-labelledby="import-heading" hidden>
+          <h3 id="import-heading" tabindex="-1">Import these locations?</h3>
+          <ul id="import-list"></ul>
+          <p id="import-note" class="note"></p>
+          <div class="actions">
+            <button type="button" id="import-confirm" class="primary">Import</button>
+            <button type="button" id="import-cancel">Cancel</button>
+          </div>
+        </div>
       </section>
 
       <section class="panel" aria-labelledby="sources-heading">
@@ -205,8 +257,9 @@
           </li>
         </ul>
         <p class="note">
-          Locations and people are stored only in this browser. Nothing is sent
-          to a server.
+          Locations and people are stored only in this browser. The alert and
+          weather feeds receive the coordinates they are asked about, never the
+          people.
         </p>
         <p class="note">
           City suggestions come from the Open-Meteo geocoding API, a free search
@@ -260,6 +313,55 @@
           </form>
           <p class="error" data-person-error role="alert" hidden></p>
         </div>
+
+        <details class="section" data-watch>
+          <summary>Alert settings: <span data-watch-summary></span></summary>
+          <form class="watch-form" data-watch-form novalidate>
+            <div class="form-grid">
+              <label class="field">
+                Radius in km
+                <input
+                  type="number"
+                  name="radiusKm"
+                  min="10"
+                  max="5000"
+                  step="any"
+                  placeholder="Default"
+                />
+              </label>
+              <label class="field">
+                Minimum severity
+                <select name="minSeverity">
+                  <option value="">Any severity</option>
+                  <option>Minor</option>
+                  <option>Moderate</option>
+                  <option>Severe</option>
+                  <option>Extreme</option>
+                </select>
+              </label>
+            </div>
+            <p class="note">
+              By default earthquakes count within 300 km and other events within
+              1000 km. US weather warnings always follow the official warning
+              zones. A minimum severity also hides events without a rating, such
+              as most of NASA EONET.
+            </p>
+            <fieldset class="chips">
+              <legend>Hazards (none ticked means all of them)</legend>
+              <div class="chip-list" data-hazards></div>
+            </fieldset>
+            <label class="check">
+              <input type="checkbox" name="critical" />
+              Critical: keep notifications for this location on screen until
+              dismissed
+            </label>
+            <div class="actions">
+              <button type="submit">Save alert settings</button>
+              <span class="warn-status" data-watch-status role="status"></span>
+            </div>
+            <p class="error" data-watch-error role="alert" hidden></p>
+          </form>
+        </details>
       </li>
     </template>
 
@@ -271,8 +373,8 @@
       </li>
     </template>
 
-    <script type="module" src="assets/js/theme.js"></script>
-    <script type="module" src="assets/js/setup.js"></script>
-    <script type="module" src="assets/js/pwa.js"></script>
+    <script type="module" src="assets/js/theme.js?v=20261231"></script>
+    <script type="module" src="assets/js/setup.js?v=20261231"></script>
+    <script type="module" src="assets/js/pwa.js?v=20261231"></script>
   </body>
 </html>

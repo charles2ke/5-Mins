@@ -110,10 +110,34 @@ test("registers a service worker and still opens when offline", async ({
   page,
   context,
 }, testInfo) => {
+  const moduleRequests = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.pathname.includes("/assets/js/")) moduleRequests.push(url);
+  });
   await page.goto("/");
   await waitForServiceWorker(page);
 
   await expect(page.getByRole("heading", { name: "5-Mins" })).toBeVisible();
+  expect(moduleRequests.some((url) =>
+    url.pathname.endsWith("/assets/js/home.js") &&
+    url.searchParams.get("v") === "20261231",
+  )).toBe(true);
+  expect(moduleRequests.some((url) =>
+    url.pathname.endsWith("/assets/js/alerts.js") &&
+    url.searchParams.get("v") === "20261231",
+  )).toBe(true);
+  const cachedModuleGraph = await page.evaluate(async () => {
+    const cache = await caches.open("5-mins-shell-v7");
+    const paths = [
+      "/assets/js/home.js?v=20261231",
+      "/assets/js/alerts.js?v=20261231",
+    ];
+    return Promise.all(paths.map(async (path) =>
+      (await cache.match(new URL(path, location.origin))) !== undefined,
+    ));
+  });
+  expect(cachedModuleGraph).toEqual([true, true]);
 
   await context.setOffline(true);
   await page.reload();
@@ -132,6 +156,43 @@ test("registers a service worker and still opens when offline", async ({
   });
 
   await context.setOffline(false);
+});
+
+test("uses the release stylesheet on every page while offline", async ({
+  page,
+  context,
+}) => {
+  await page.goto("/");
+  await waitForServiceWorker(page);
+
+  const cached = await page.evaluate(async () => {
+    const cache = await caches.open("5-mins-shell-v7");
+    const stylesheet = await cache.match("/assets/styles.css?v=20261231");
+    await cache.put(
+      "/assets/styles.css",
+      new Response("body { --old-stylesheet: 1; }", {
+        headers: { "Content-Type": "text/css" },
+      }),
+    );
+    return !!stylesheet;
+  });
+  expect(cached).toBe(true);
+
+  await context.setOffline(true);
+  for (const path of ["/", "/setup.html", "/sources.html", "/install.html"]) {
+    await page.goto(path);
+    const stylesheet = page.locator('link[rel="stylesheet"]');
+    await expect(stylesheet).toHaveAttribute(
+      "href",
+      "assets/styles.css?v=20261231",
+    );
+    const loaded = await stylesheet.evaluate((link) => ({
+      rules: link.sheet?.cssRules.length ?? 0,
+      old: getComputedStyle(document.body).getPropertyValue("--old-stylesheet"),
+    }));
+    expect(loaded.rules).toBeGreaterThan(0);
+    expect(loaded.old).toBe("");
+  }
 });
 
 test("keeps using the live alert feeds instead of cached alerts", async ({

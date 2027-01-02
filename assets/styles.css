@@ -394,6 +394,10 @@ button.link {
   align-self: start;
 }
 
+.switch[hidden] {
+  display: none;
+}
+
 .switch-track {
   position: relative;
   flex: none;
@@ -968,6 +972,96 @@ button.safe:hover {
 .alert .meta {
   color: var(--muted);
   font-size: 0.85rem;
+}
+
+.alert .countdown {
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+/* An alert that is over keeps its details but loses its urgency. */
+.alert[data-active="false"][data-severity] {
+  border-left-color: var(--border);
+}
+.alert[data-active="false"][data-severity] .severity {
+  background: var(--border);
+  color: var(--text);
+}
+
+.section {
+  margin-top: 0.75rem;
+}
+
+.section > summary {
+  color: var(--accent);
+  cursor: pointer;
+  font-size: 0.95rem;
+}
+
+.section > .alert-list {
+  margin-top: 0.75rem;
+}
+
+.section h5 {
+  margin: 0.75rem 0 0.25rem;
+  font-size: 0.95rem;
+}
+
+.section ul:not(.alert-list) {
+  margin: 0.25rem 0;
+  padding-left: 1.25rem;
+}
+
+.section a {
+  color: var(--accent);
+  font-size: 0.9rem;
+}
+
+.stale-banner,
+.stale-note {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.stale-banner {
+  margin: 1rem 0 0;
+  padding: 0.75rem;
+  border: 1px solid var(--severe);
+  border-left-width: 5px;
+  border-radius: 0.5rem;
+}
+
+.watch-form {
+  display: grid;
+  gap: 1rem;
+  margin-top: 0.75rem;
+}
+
+.watch-form .note {
+  margin: 0;
+}
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.check input {
+  flex: none;
+  width: auto;
+  min-height: 0;
+}
+
+.watch-form .chip input,
+.watch-form .chip input:checked {
+  background: var(--accent);
+}
+
+.qr-code svg {
+  display: block;
+  width: min(100%, 20rem);
+  height: auto;
 }
 
 .alert-top {

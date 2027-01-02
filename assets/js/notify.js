@@ -50,6 +50,9 @@ function describeAlert(alert) {
   if (alert.headline && alert.headline !== alert.event) {
     parts.push(alert.headline);
   }
+  if (Date.parse(alert.messageExpires) <= Date.now()) {
+    parts.push("This message has expired and may be out of date");
+  }
   const until = formatWhen(alert.expires);
   if (until) {
     parts.push(`Until ${until}`);
@@ -65,9 +68,10 @@ function describeAlert(alert) {
  *
  * Returns `{ subject, body, text }`: `subject` and `body` for email, `text`
  * (subject and body together) for SMS, WhatsApp, the share sheet and the
- * clipboard. Returns null when there is nothing to warn about.
+ * clipboard. Returns null when there is nothing to warn about. `asOf` is set
+ * when the alerts are saved ones, so the recipient knows how old they are.
  */
-export function buildWarning(location, alerts, { place = "", link = "" } = {}) {
+export function buildWarning(location, alerts, { place = "", link = "", asOf = "" } = {}) {
   if (!Array.isArray(alerts) || alerts.length === 0) return null;
 
   const where = place ? `${location.name} (${place})` : location.name;
@@ -81,6 +85,9 @@ export function buildWarning(location, alerts, { place = "", link = "" } = {}) {
   const rest = alerts.length - MAX_LISTED_ALERTS;
   if (rest > 0) {
     lines.push(`- and ${rest} more alert${rest === 1 ? "" : "s"}.`);
+  }
+  if (asOf) {
+    lines.push("", `These alerts are as of ${asOf} and may be out of date.`);
   }
   lines.push("", "Please reply to confirm you are safe.");
   if (link) {

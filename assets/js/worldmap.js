@@ -1,4 +1,4 @@
-import { LAND_PATH } from "./world-land.js";
+import { LAND_PATH } from "./world-land.js?v=20261231";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 

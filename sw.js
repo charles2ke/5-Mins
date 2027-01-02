@@ -3,10 +3,11 @@
  *
  * It keeps a copy of the app shell (HTML, CSS, modules and icons) so the app
  * still opens on a phone, tablet or desktop that is offline or on a flaky
- * connection. Alert feeds are always fetched from the network: a cached
- * disaster alert would be worse than no alert at all.
+ * connection. Alert feeds are never answered from this cache: the page keeps
+ * the last alerts itself, so it can always show how old they are.
  */
-const CACHE_NAME = "5-mins-shell-v5";
+// Bump `?v=` in HTML, imports, worker URLs and APP_SHELL together per release.
+const CACHE_NAME = "5-mins-shell-v7";
 
 /** Everything needed to render the app without a network connection. */
 const APP_SHELL = [
@@ -16,20 +17,30 @@ const APP_SHELL = [
   "./sources.html",
   "./install.html",
   "./manifest.webmanifest",
-  "./assets/styles.css",
-  "./assets/js/home.js",
-  "./assets/js/setup.js",
-  "./assets/js/alerts.js",
-  "./assets/js/autocomplete.js",
-  "./assets/js/cities.js",
-  "./assets/js/notify.js",
-  "./assets/js/places.js",
-  "./assets/js/world-land.js",
-  "./assets/js/worldmap.js",
-  "./assets/js/pwa.js",
-  "./assets/js/store.js",
-  "./assets/js/theme.js",
-  "./assets/js/weather.js",
+  "./assets/styles.css?v=20261231",
+  "./assets/js/home.js?v=20261231",
+  "./assets/js/setup.js?v=20261231",
+  "./assets/js/alert-cache.js?v=20261231",
+  "./assets/js/alerts.js?v=20261231",
+  "./assets/js/autocomplete.js?v=20261231",
+  "./assets/js/background-alerts.js?v=20261231",
+  "./assets/js/background.js?v=20261231",
+  "./assets/js/cities.js?v=20261231",
+  "./assets/js/guidance.js?v=20261231",
+  "./assets/js/hazards.js?v=20261231",
+  "./assets/js/merge.js?v=20261231",
+  "./assets/js/notify.js?v=20261231",
+  "./assets/js/places.js?v=20261231",
+  "./assets/js/world-land.js?v=20261231",
+  "./assets/js/worldmap.js?v=20261231",
+  "./assets/js/pwa.js?v=20261231",
+  "./assets/js/store.js?v=20261231",
+  "./assets/js/storage-lock.js?v=20261231",
+  "./assets/js/theme.js?v=20261231",
+  "./assets/js/transfer.js?v=20261231",
+  "./assets/js/vendor/qrcode-generator.js?v=20261231",
+  "./assets/js/watch-db.js?v=20261231",
+  "./assets/js/weather.js?v=20261231",
   "./assets/icons/icon.svg",
   "./assets/icons/icon-192.png",
   "./assets/icons/icon-512.png",
@@ -67,10 +78,7 @@ async function cacheResponse(cache, request, response) {
   return response;
 }
 
-/**
- * Serves the cached asset straight away and refreshes it in the background, so
- * a new deploy is picked up on the next launch without a cache version bump.
- */
+/** Serves stable-URL assets from cache and refreshes them in the background. */
 async function staleWhileRevalidate(event) {
   const cache = await caches.open(CACHE_NAME);
   const cached = await cache.match(event.request);

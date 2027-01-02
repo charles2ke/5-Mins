@@ -14,7 +14,7 @@
     <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#f1f5f9" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#0f172a" media="(prefers-color-scheme: dark)" />
-    <link rel="stylesheet" href="assets/styles.css" />
+    <link rel="stylesheet" href="assets/styles.css?v=20261231" />
     <link rel="manifest" href="manifest.webmanifest" />
     <link rel="icon" href="assets/icons/icon.svg" type="image/svg+xml" />
     <link rel="icon" href="assets/icons/icon-192.png" sizes="192x192" />
@@ -136,6 +136,7 @@
             <button type="button" id="clear-filters">Clear filters</button>
           </div>
         </div>
+        <p id="stale-banner" class="stale-banner" role="alert" hidden></p>
         <p id="filter-hint" class="note" hidden>
           Add a city or country to a location on the
           <a href="setup.html">setup page</a> to filter the map by place.
@@ -164,12 +165,16 @@
           <li data-severity="Severe">Severe</li>
           <li data-severity="Moderate">Moderate</li>
           <li data-severity="Minor">Minor</li>
-          <li data-severity="None">No alerts</li>
+          <li data-severity="None">No active alerts</li>
         </ul>
       </section>
 
       <section class="panel" aria-labelledby="alerts-heading">
         <h2 id="alerts-heading">Alerts by location</h2>
+        <p class="note">
+          <span id="background-status"></span>
+          <a href="install.html#background-panel">About background alerts</a>.
+        </p>
         <p id="empty-state" class="empty">
           No locations yet.
           <a href="setup.html">Add locations and people on the setup page</a>
@@ -219,6 +224,7 @@
               <p class="weather-status" data-weather-status>Loading live weather&hellip;</p>
             </div>
 
+            <p class="stale-note" data-stale hidden></p>
             <p class="people-summary" data-people-summary></p>
             <div class="warn-actions" data-warn-actions hidden>
               <button type="button" class="warn" data-share-warning>
@@ -227,8 +233,25 @@
               <span class="warn-status" data-warn-status role="status"></span>
             </div>
             <ul class="people-list" data-people></ul>
-            <p class="safety-summary" data-safety-summary hidden></p>
+            <p
+              class="safety-summary"
+              data-safety-summary
+              role="status"
+              aria-live="polite"
+              hidden
+            ></p>
+            <h4 data-active-heading hidden>Active now</h4>
             <ul class="alert-list" data-alerts></ul>
+            <details class="section" data-history hidden>
+              <summary data-history-summary></summary>
+              <ul class="alert-list" data-past-alerts></ul>
+            </details>
+            <details class="section" data-guidance>
+              <summary data-guidance-summary></summary>
+              <div class="checklists" data-checklists></div>
+              <h5>Official help</h5>
+              <ul data-help-links></ul>
+            </details>
           </div>
         </details>
       </li>
@@ -266,13 +289,16 @@
         </div>
         <h5 data-alert-event></h5>
         <p data-alert-headline></p>
+        <p class="meta" data-message-stale hidden>This NWS message has expired; its text may be out of date. Check the source for updates.</p>
         <p class="meta" data-alert-meta></p>
+        <p class="countdown" data-alert-countdown hidden></p>
         <a data-alert-link target="_blank" rel="noopener noreferrer">Details</a>
       </li>
     </template>
 
-    <script type="module" src="assets/js/theme.js"></script>
-    <script type="module" src="assets/js/home.js"></script>
-    <script type="module" src="assets/js/pwa.js"></script>
+    <script type="module" src="assets/js/theme.js?v=20261231"></script>
+    <script type="module" src="assets/js/home.js?v=20261231"></script>
+    <script type="module" src="assets/js/pwa.js?v=20261231"></script>
+    <script type="module" src="assets/js/background-alerts.js?v=20261231"></script>
   </body>
 </html>

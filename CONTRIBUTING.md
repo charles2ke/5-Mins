@@ -32,3 +32,7 @@ Use semantic version tags for releases and record user-facing changes under
 `Unreleased` in [CHANGELOG.md](CHANGELOG.md). The published site is deployed
 from `main`; there is no generated release artifact because the site has no
 build step.
+
+Bump the shared `?v=` token in HTML (including stylesheet links), module
+imports, worker URLs, and the service worker's `APP_SHELL` together for each
+release so cached assets match their pages.

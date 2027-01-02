@@ -14,7 +14,7 @@
     <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#f1f5f9" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#0f172a" media="(prefers-color-scheme: dark)" />
-    <link rel="stylesheet" href="assets/styles.css" />
+    <link rel="stylesheet" href="assets/styles.css?v=20261231" />
     <link rel="manifest" href="manifest.webmanifest" />
     <link rel="icon" href="assets/icons/icon.svg" type="image/svg+xml" />
     <link rel="icon" href="assets/icons/icon-192.png" sizes="192x192" />
@@ -101,9 +101,9 @@
             worldwide.
           </li>
           <li>
-            <strong>NASA EONET natural events</strong> &mdash; ongoing wildfires,
-            severe storms, volcanic activity, floods and other natural events,
-            worldwide.
+            <strong>NASA EONET natural events</strong> &mdash; open and recently
+            closed wildfires, severe storms, volcanic activity, floods and other
+            natural events, worldwide.
           </li>
           <li>
             <strong>NOAA Space Weather Prediction Center</strong> &mdash;
@@ -112,6 +112,29 @@
             <em>Worldwide</em>, instead of on every location.
           </li>
         </ul>
+        <h3>How alerts are combined and sorted</h3>
+        <ul class="sources">
+          <li>
+            <strong>One card per event</strong> &mdash; the same hazard reported
+            by several feeds at about the same time and place is merged into one
+            card that links every source. For an earthquake that means within
+            100 km and 5 minutes. When in doubt, reports stay separate.
+          </li>
+          <li>
+            <strong>Active now</strong> &mdash; until the end time the source
+            publishes, or while it still lists the event as open. Without either,
+            as with earthquakes, an alert counts as active for 24 hours after the
+            last report.
+          </li>
+          <li>
+            <strong>No longer active</strong> &mdash; everything else from the
+            last 7 days. It does not count towards the map markers or warnings.
+          </li>
+        </ul>
+        <p class="note">
+          When no feed can be reached, the alerts of your last successful refresh
+          are shown with their time and marked as possibly stale.
+        </p>
         <p class="note">
           The live weather card on each location shows the current conditions
           from the
@@ -126,8 +149,9 @@
           them.
         </p>
         <p class="note">
-          Locations and people are stored only in this browser. Nothing is sent
-          to a server. Map outlines come from
+          Locations and people are stored only in this browser. The alert and
+          weather feeds receive the coordinates they are asked about, never the
+          people. Map outlines come from
           <a href="https://www.naturalearthdata.com/" target="_blank" rel="noopener noreferrer">Natural Earth</a>
           (public domain).
         </p>
@@ -141,7 +165,7 @@
       </p>
     </footer>
 
-    <script type="module" src="assets/js/theme.js"></script>
-    <script type="module" src="assets/js/pwa.js"></script>
+    <script type="module" src="assets/js/theme.js?v=20261231"></script>
+    <script type="module" src="assets/js/pwa.js?v=20261231"></script>
   </body>
 </html>

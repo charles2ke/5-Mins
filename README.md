@@ -14,12 +14,15 @@ Provide users an alert before a catastrophe or disaster. The crucial minutes to 
 - [Privacy](#privacy)
 - [Alert sources](#alert-sources)
 - [Live weather](#live-weather)
+- [Active and past alerts](#active-and-past-alerts)
+- [Alerts while 5-Mins is closed](#alerts-while-5-mins-is-closed)
 - [Warning people](#warning-people)
 - [City search](#city-search)
 - [Running locally](#running-locally)
 - [Tests](#tests)
 - [Production readiness](#production-readiness)
 - [Install it on your device](#install-it-on-your-device)
+- [Third-party code](#third-party-code)
 - [Deployment](#deployment)
 - [Contributing](#contributing)
 - [Security](#security)
@@ -57,7 +60,7 @@ The site is published automatically from `main`.
 ### Home page
 
 - World map with one marker per location, coloured by the most severe alert
-  reported there in the last 7 days and sized by how many alerts there are.
+  active there now and sized by how many are active.
 - Filter the map and the list by **country**, **city** or **severity**. The city
   filter only offers cities from the selected country, the severity filter is a
   row of tick-able chips that takes **as many severities as you like** at once
@@ -72,9 +75,25 @@ The site is published automatically from `main`.
   condition icon, what it feels like, today's high and low, wind, humidity and
   precipitation, refreshed with the alerts. Rough weather (thunderstorms, snow,
   sleet or strong wind) is highlighted on the card.
-- Every alert reported for every location over the last **7 days**, sorted with
-  the most severe first and colour coded by severity (Extreme, Severe, Moderate,
-  Minor).
+- **Active now** is kept apart from what was only **reported in the last 7
+  days**. Active alerts show when they expire, with a countdown, if the source
+  publishes an end; they move to the history by themselves when it passes. Both
+  lists are sorted with the most severe first and colour coded by severity
+  (Extreme, Severe, Moderate, Minor).
+- The same event reported by several feeds is **merged into one alert** that
+  credits and links every source.
+- **What to do** lists short safety steps for each active hazard, with links to
+  official guides and, where a public one exists, shelter finders or the
+  national preparedness site.
+- **Saved alerts offline**: when no feed can be reached, the last alerts are
+  shown with the time they were loaded and a warning that they may be stale. If
+  only some feeds fail, the page names them, does not claim there are no alerts,
+  and their earlier alerts stay saved for offline use when the feed and query
+  radius can be identified. The saved time reflects the oldest retained feed
+  coverage, even when that feed returned no alerts. Coverage older than seven
+  days is discarded per feed when its age is known. Older snapshots without a
+  recorded radius cannot be reused; snapshots without per-feed ages expire
+  together using their saved time.
 - Alerts that reach the whole planet, such as the NOAA space weather alerts, are
   listed once under a **Worldwide** card instead of on every location, and that
   card carries no local weather. A **Show worldwide alerts** switch hides that
@@ -83,7 +102,7 @@ The site is published automatically from `main`.
 - Refresh all alerts on demand: the button says **Refreshing…** while the feeds
   answer, and the time of the last successful refresh stays next to it so it is
   clear how fresh the map is.
-- While a location has alerts in the last **7 days**, each person can be warned
+- While a location has active alerts, each person can be warned
   through the apps already on the device: **Email** for an email address,
   **Text** and **WhatsApp** for a phone number, each opened with the alert, the
   place, an OpenStreetMap link and a request to confirm safety already written
@@ -102,6 +121,16 @@ The site is published automatically from `main`.
   work straight away.
 - Add and remove the people who should be alerted for each location, with an
   email address or phone number for each.
+- **Alert settings** for each location: the radius, the minimum severity, the
+  hazards that matter, and whether its notifications are critical and stay on
+  screen until dismissed. The home page says how many alerts they hide. A
+  minimum severity also hides events without a rating, such as most of NASA
+  EONET, and US weather warnings follow the official zones, not the radius.
+- **Move to another device**: export locations, people and alert settings to a
+  JSON file, a link or a QR code, and import them after a preview. Importing
+  updates matching locations while keeping this device's check-ins and seen
+  alerts when their coordinates are unchanged. Moving a location resets its
+  coordinate-specific check-ins and alert history.
 
 ### Everywhere
 
@@ -112,7 +141,7 @@ The site is published automatically from `main`.
 - Dark and light themes: the site follows the system colour scheme, and the
   header toggle pins a theme that is remembered on the next visit.
 - Locations and people are stored in the browser's `localStorage`, so they
-  survive reloads and never leave your device.
+  survive reloads and stay on your device unless you export them.
 - Runs as an installable Progressive Web App on Android, iOS, iPadOS, Windows,
   macOS and Linux, and can reopen offline. The **Install** page carries the
   install button and the per-platform instructions.
@@ -125,6 +154,18 @@ behaviour of the site.
 ![Home page showing the world map with markers for Miami and Tokyo and every alert from the last 7 days listed below it](docs/images/home-world-map.png)
 
 *Home — every alert from the last 7 days on the world map, with the alert list underneath.*
+
+![A location card with two active alerts, one of them expiring in 6 hours, above three past alerts in grey](docs/images/active-and-historical.png)
+
+*Home — active alerts with their expiry, apart from what is no longer active.*
+
+![One earthquake alert crediting USGS, GDACS and NASA EONET, with a details link for each](docs/images/merged-earthquake.png)
+
+*Home — one earthquake reported by three feeds is one alert.*
+
+![The home page offline, with a banner saying the saved alerts may be stale and the time they were loaded](docs/images/offline-stale-alerts.png)
+
+*Home — reopened offline, with the age of the saved alerts.*
 
 ![Home page filtered to Japan, showing a single marker and only the Tokyo location](docs/images/home-filtered-by-country.png)
 
@@ -180,6 +221,14 @@ city and country are filled in for you.*
 
 *Setup — add the people who must be warned about each location.*
 
+![The alert settings of a location: radius, minimum severity, hazards and critical notifications](docs/images/location-alert-settings.png)
+
+*Setup — choose which alerts matter for each location.*
+
+![The import link and QR code on the setup page](docs/images/export-link-and-qr-code.png)
+
+*Setup — move everything to another device with a link or QR code.*
+
 The site follows your system's colour scheme, and the header toggle pins light
 or dark for good:
 
@@ -188,6 +237,10 @@ or dark for good:
 | ![The home page in light mode: a pale page with a light world map and the Dark mode toggle switched off](docs/images/theme-light.png) | ![The home page in dark mode: a deep navy page with a dark world map and the Dark mode toggle switched on](docs/images/theme-dark.png) |
 
 ![The install page with an "Install this app on your device" panel and an Install app button](docs/images/install-panel.png)
+
+![The install page explaining that background alerts are not supported in this browser](docs/images/background-alerts-unsupported.png)
+
+*Install — explains when background alerts are unsupported and when to refresh Home.*
 
 ![The sources page listing the five free public alert feeds behind 5-Mins](docs/images/sources-page.png)
 
@@ -200,14 +253,22 @@ one gets nothing but a set of coordinates or the text you typed. Contacts are
 never uploaded: they are only handed to your mail, messaging or WhatsApp app,
 and only when you click a warning link yourself.
 
+The last alerts are saved in `localStorage` too. Background alerts keep a copy
+of the locations and their alert settings, without the people, in the browser's
+IndexedDB.
+
+An export contains the names and contacts of your people, and is not encrypted.
+Import links carry it after the `#`, which browsers do not send to the server,
+but anyone who gets the file, link or QR code can read it.
+
 ## Alert sources
 
 | Source | Coverage |
 | --- | --- |
 | [US National Weather Service](https://www.weather.gov/documentation/services-web-api) | All warnings, watches and advisories issued for a US point in the last 7 days: hurricanes, tornadoes, floods, wildfires, tsunamis, winter storms, extreme heat and more. Only queried when a location falls inside a US/territory coverage bounding-box heuristic; the feed still rejects points it cannot map to a US forecast zone. |
-| [USGS Earthquake Hazards Program](https://earthquake.usgs.gov/fdsnws/event/1/) | Earthquakes of magnitude 4.5 or greater within 300 km of the location in the last 7 days, worldwide. |
-| [GDACS](https://www.gdacs.org/) | The European Commission and United Nations multi-hazard system: earthquakes, tropical cyclones, floods, volcanoes, droughts and wildfires within 1000 km of the location in the last 7 days, worldwide. |
-| [NASA EONET](https://eonet.gsfc.nasa.gov/) | Ongoing natural events — wildfires, severe storms, volcanic activity, floods, landslides and more — within 1000 km of the location and updated in the last 7 days, worldwide. |
+| [USGS Earthquake Hazards Program](https://earthquake.usgs.gov/fdsnws/event/1/) | Earthquakes of magnitude 4.5 or greater within 300 km of the location (or its own radius) in the last 7 days, worldwide. |
+| [GDACS](https://www.gdacs.org/) | The European Commission and United Nations multi-hazard system: earthquakes, tropical cyclones, floods, volcanoes, droughts and wildfires within 1000 km of the location (or its own radius) in the last 7 days, worldwide. |
+| [NASA EONET](https://eonet.gsfc.nasa.gov/) | Open and recently closed natural events — wildfires, severe storms, volcanic activity, floods, landslides and more — within 1000 km of the location (or its own radius) and updated in the last 7 days, worldwide. |
 | [NOAA Space Weather Prediction Center](https://www.swpc.noaa.gov/products/alerts-watches-and-warnings) | Geomagnetic storm, solar radiation storm and radio blackout alerts, watches and warnings from the last 7 days. These affect the whole planet, so they are shown for every location. |
 
 Every feed is public and needs no API key. Each one is queried independently, so
@@ -219,6 +280,50 @@ The world map outlines come from the
 are in the public domain. They are embedded as a simplified SVG path in
 `assets/js/world-land.js`, so the map needs no map tiles, no API key and no
 network access.
+
+## Active and past alerts
+
+- **An end time from the source decides.** Weather warnings that were updated or
+  cancelled are replaced by the newer message. When an NWS message expires
+  before its event ends, its text is marked as potentially out of date; the
+  event remains active until its end time.
+- **Events the source still lists as open** (GDACS, NASA EONET) are active until
+  it closes them. If GDACS says a merged event is over, it stays over unless
+  another feed has seen it again since, within the last day.
+- **Space weather watches** are active until the end of the last day they
+  predict a storm for.
+- **Everything else**, such as an earthquake, has no end time and counts as
+  active for 24 hours after the last report.
+
+Reports are merged only across different feeds, and only for the same hazard at
+about the same time and place: within 100 km and 5 minutes for earthquakes, and
+10 to 300 km with overlapping dates for floods, storms, volcanoes, wildfires and
+landslides. Droughts and US weather warnings are never merged this way.
+
+One limit: if the weather service shrinks a warning so that it no longer covers
+your location, the feed stops returning the newer message, and the old one may
+look active until its original end time.
+
+## Alerts while 5-Mins is closed
+
+Turn on **Background alerts** on the Install page to be notified of new Severe
+and Extreme alerts while no page is open. This uses
+[Periodic Background Sync](https://developer.mozilla.org/docs/Web/API/Web_Periodic_Background_Synchronization_API),
+so the check runs on your device and needs no server.
+
+Save your locations on Setup before enabling background alerts. If the saved
+location list is missing or invalid, 5-Mins keeps any existing background
+watch list rather than replacing it.
+
+| Platform | Background alerts |
+| --- | --- |
+| Chrome or Edge on Android, Windows, macOS and Linux | Yes, once installed. The browser decides when to check: often no more than once or twice a day. |
+| iPhone and iPad, any browser | Unsupported; load Home or manually refresh it to discover new alerts. |
+| Safari on macOS, and Firefox | Unsupported; load Home or manually refresh it to discover new alerts. |
+
+**Do not rely on this as your only warning**: a notification can come hours
+late. Web Push would be faster and reach more platforms, but it needs a server
+that knows your locations and polls the feeds, so it is not part of 5-Mins.
 
 ## Live weather
 
@@ -291,6 +396,12 @@ enterprise controls apply and why server-oriented controls are not applicable.
 Open https://charles2ke.github.io/5-Mins/ in a modern browser. Chrome and Edge
 offer **Install app**; Safari on iPhone, iPad and macOS offers **Add to Home
 Screen** or **Add to Dock** from its Share or File menu.
+
+## Third-party code
+
+QR codes are drawn by
+[qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) 2.0.4 (MIT
+licence), included unmodified in `assets/js/vendor/`.
 
 ## Deployment
 
