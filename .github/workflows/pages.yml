@@ -28,7 +28,7 @@ jobs:
           mkdir _site
           cp index.html setup.html sources.html install.html manifest.webmanifest sw.js sw-background.js _site/
           cp -R assets _site/
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: _site
       - id: deployment
